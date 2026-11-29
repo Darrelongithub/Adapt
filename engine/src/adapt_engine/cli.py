@@ -522,8 +522,13 @@ def cmd_console(args: argparse.Namespace) -> int:
 
     from adapt_engine.main import create_app
 
-    print("console: http://127.0.0.1:8000/console")
-    uvicorn.run(create_app(settings), host=args.host, port=args.port, access_log=False)
+    host = str(args.host)
+    port = int(args.port)
+    # The URL used to be hardcoded to :8000, so `--port 9000` printed an address that
+    # answered nothing; and 0.0.0.0 is a bind address, not something a browser can open.
+    shown = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
+    print(f"console: http://{shown}:{port}/console")
+    uvicorn.run(create_app(settings), host=host, port=port, access_log=False)
     return 0
 
 

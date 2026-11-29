@@ -6,11 +6,13 @@ how confident we are, and — when we are not — that we abstain. We do not
 operate learners: the tenant owns identity, rosters and content, and hands us an
 opaque `learner_id`.
 
-This is milestone 0: the skeleton that everything else hangs off. It has
-tenancy with row-level security, API keys, credits, encryption at rest, a
-health/version surface and no learning science yet. The learning engine is the
-next milestone; the shapes it must fit are fixed here on purpose, because the
-tenancy and the errors are the parts that are expensive to change later.
+It is at milestone 1: tenancy with row-level security, API keys, a metered
+credit ledger, encryption at rest, per-construct mastery with intervals, an
+**abstention** when the evidence does not support an answer, a decision log that
+replays byte-identically, an abstention/served metrics report with counted
+exclusions, generated SDKs, and a console that renders all of it without inventing
+a number. What it still does not have — probe instruments, calibration, the
+reference host — is in `KNOWN_GAPS.md`, and that file is the honest one.
 
 Read these three files before writing code:
 
@@ -20,44 +22,75 @@ Read these three files before writing code:
 | `KNOWN_GAPS.md` | what is not built, not tested, or not true yet — one table at the top, detail below |
 | `../docs/v2/INTEGRATION.md` | the host-facing contract: error codes, response shapes, what a host may rely on |
 
-## Six minutes from clone to a 200
+## One command from clone to a console
 
-Linux or macOS, Python 3.12, and a PostgreSQL 16 (Docker is optional; a local
-server of any 16.x works).
+Linux or macOS, **Python 3.12** (not 3.13, not 3.14 — the pins are 3.12), and no Docker.
 
 ```bash
-# 1. clone and install (about a minute)
-git clone <repo> && cd <repo>/engine
+# 1. install — check the interpreter, do not assume it
+cd ~/Adapt/engine            # absolute path; `ls pyproject.toml` must succeed here
+rm -rf .venv                 # a .venv left by an earlier attempt keeps its old interpreter
+python3.12 --version         # must print Python 3.12.x  (Fedora: dnf install python3.12)
 python3.12 -m venv .venv
+.venv/bin/python --version   # must print Python 3.12.x — verify, do not assume
 .venv/bin/pip install -e ".[dev]"
 
-# 2. start PostgreSQL (pick one, ~15 s)
-.venv/bin/python scripts/dev_postgres.py   # no docker: bundled 16.x, prints a URL
-#   ...or, if you have docker (see KNOWN_GAPS §1 — this path is unexercised):
-docker compose up -d postgres
-
-# 3. create the two roles this engine depends on (owner and app)
-export ADAPT_TEST_DATABASE_URL=postgresql://postgres:adapt@localhost:5432/postgres
-.venv/bin/python scripts/bootstrap_db.py
-
-# 4. apply the schema
-export ADAPT_MIGRATION_DATABASE_URL=postgresql://adapt_owner:adapt-owner-dev-password@localhost:5432/postgres
-.venv/bin/python -m alembic upgrade head
-
-# 5. start it
-export ADAPT_ENV=development
-export ADAPT_DATABASE_URL=postgresql://adapt_app:adapt-app-dev-password@localhost:5432/adapt
-export ADAPT_MASTER_KEY=dev-master-key-32-bytes-long-xxxx
-export ADAPT_KEY_PEPPER=dev-pepper-synthetic-only
-.venv/bin/python -m uvicorn adapt_engine.main:app --port 8000
-
-# 6. ask it something
-curl -s localhost:8000/v1/health | jq
+# 2. everything else, in one command
+.venv/bin/python scripts/dev_up.py        # or: make dev
 ```
 
-`/v1/health` answers 200 when the process is up and its dependencies answer;
-`/v1/version` says which build. Neither requires a key — an operator checking a
-deploy should not need a credential.
+`dev_up.py` starts the bundled PostgreSQL if you have not supplied a URL, creates the two roles
+and the database, migrates to head, serves the app, seeds a synthetic tenant, and prints:
+
+```
+console      http://127.0.0.1:8000/console
+detail view  learner learn-sandbox-steady
+admin key    ak_dev_...
+```
+
+Paste the key into the console, put that learner in the detail field, and you are looking at the
+abstention/served pair. Ctrl-C stops the server and the database together.
+
+### What it does, if you would rather run it by hand
+
+Each step is a script you can run alone; `dev_up.py` is only the sequencing.
+
+```bash
+# a database: bundled (prints a socket URL) or your own postgres:16
+.venv/bin/python scripts/dev_postgres.py     # leave running; prints postgresql://postgres:@/postgres?host=/tmp/adapt_pg_dev
+export URL='postgresql://postgres:@/postgres?host=/tmp/adapt_pg_dev'
+
+# roles + the database (idempotent; creates ADAPT_DATABASE_NAME if it does not exist)
+export ADAPT_DATABASE_NAME=adapt
+.venv/bin/python scripts/bootstrap_db.py     # reads ADAPT_BOOTSTRAP_DATABASE_URL, else ADAPT_TEST_DATABASE_URL, else the URL it prints
+
+# schema, as the owner role
+export ADAPT_MIGRATION_DATABASE_URL='postgresql://adapt_owner:@/postgres?host=/tmp/adapt_pg_dev'
+.venv/bin/python -m alembic upgrade head
+
+# serve, as the app role
+export ADAPT_ENV=development
+export ADAPT_DATABASE_URL='postgresql://adapt_app:@/adapt?host=/tmp/adapt_pg_dev'
+export ADAPT_MASTER_KEY=dev-master-key-32-bytes-long-xxxx
+export ADAPT_KEY_PEPPER=dev-pepper-synthetic-only
+.venv/bin/adapt sandbox console --port 8000
+
+# in another shell: a tenant, a key, three learners
+.venv/bin/adapt sandbox seed
+```
+
+### When it goes wrong, it is one of these four
+
+| Symptom | Cause |
+|---|---|
+| `does not appear to be a Python project: neither 'setup.py' nor 'pyproject.toml' found` | you are not in `engine/`. `cd ~/Adapt/engine` with the absolute path |
+| `No module named 'adapt_engine'` | the install half-finished, or you are in the wrong directory. Reinstall from `engine/` |
+| `error: ADAPT_BOOTSTRAP_DATABASE_URL is required` | an older script version; the current one also accepts `ADAPT_TEST_DATABASE_URL` |
+| uvicorn imports from a `python3.14` path, or `ModuleNotFoundError` under `.venv` | a stale `.venv` from an earlier attempt. `rm -rf .venv` and recreate it, then check `.venv/bin/python --version` |
+
+The bundled server hands out a **socket** URL (`...?host=/tmp/adapt_pg_dev`) with trust auth, so no
+password appears in it. If you point the variables at `localhost:5432` instead, you need your own
+server and its passwords.
 
 ## The demo, in one command
 
