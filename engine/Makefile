@@ -5,7 +5,7 @@ PYTHON ?= .venv/bin/python
 SRC := src
 DOC ?=
 
-.PHONY: help lint format-check typecheck openapi test check ci db migrate roundtrip provision rotate-status
+.PHONY: help dev lint format-check typecheck openapi test check ci db migrate roundtrip provision rotate-status
 
 help:
 	@echo "make lint         ruff check + format check + openapi/error-code guard"
@@ -16,6 +16,7 @@ help:
 	@echo "make openapi      contract guard only (DOC=path/to/INTEGRATION.md)"
 	@echo "make roundtrip    alembic up -> down -> up on a scratch database"
 	@echo "make provision    create a tenant (SLUG=acme NAME=\"Acme\")"
+	@echo "make dev          start everything and print the console URL and admin key"
 	@echo "make db           start the dev-only bundled PostgreSQL and print its URL"
 	@echo "make migrate      alembic upgrade head (needs ADAPT_MIGRATION_DATABASE_URL)"
 
@@ -55,6 +56,11 @@ provision:
 
 rotate-status:
 	$(PYTHON) scripts/rotate_master_key.py status
+
+# One command: bundled PostgreSQL if needed, roles, database, migrations, serve, seed,
+# then the console URL and an admin key. Ctrl-C stops all of it.
+dev:
+	$(PYTHON) scripts/dev_up.py
 
 # Dev-only: the bundled server is an alternative to `docker compose up postgres`.
 db:

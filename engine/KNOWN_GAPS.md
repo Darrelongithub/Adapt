@@ -78,6 +78,7 @@ PR numbers do survive, and they are what a reader can actually open.
 | 40 | Revoke and pause answer before they take effect | **CLOSED** by increment 10 (PR #66): all five state-change routes commit before they answer, and the sweep found four more |
 | 41 | `ADAPT_ENV=development` (and `staging`) cannot issue an API key | OPEN — found by the increment-11 clean-clone rehearsal; reported, not fixed |
 | 42 | A healthy checkout answers `/v1/health` with 503 | **OPEN** — found by the increment-11 rehearsal, see §42 |
+| 43 | `make dev` (`scripts/dev_up.py`) cannot reach a running server | **OPEN** — three independent causes, reproduced; see §43 |
 
 ## 1a. Webhook delivery has never left the process
 
@@ -878,3 +879,46 @@ split liveness from readiness so the load balancer asks the question it actually
 has; or keep 503 and accept that the documented first command is red. That is the
 surface owner's decision, not a cleanup, so the README now states the 503 for this
 sandbox and points here. **Not fixed.**
+
+## 43. `make dev` and `scripts/dev_up.py` cannot reach a running server
+
+**Found by:** the increment-11 merge of PR #69 into this branch, which is where the
+script arrived. Reproduced on a fresh database in a scratch copy of the merged
+tree, then again with one line patched, to separate the causes.
+**Status:** OPEN. Three causes, each a behaviour change to fix, so all three are
+reported rather than folded into a housekeeping diff.
+
+`dev_up.py` runs bootstrap, migrations and the server in sequence, then seeds. On a
+fresh database it gets as far as "serving" and stops:
+
+```
+— serving on http://127.0.0.1:8021
+usage: adapt sandbox [-h] {seed,demo} ...
+adapt sandbox: error: argument action: invalid choice: 'console' (choose from 'seed', 'demo')
+error: the app did not answer /v1/health
+```
+
+**1. The wrong subcommand.** The script spawns
+`adapt sandbox console --port …`; `console` is registered on the top level
+(`adapt console`), and `sandbox` accepts only `seed` and `demo`. The server never
+starts, so nothing after it can.
+
+**2. The health gate is unsatisfiable here.** `_wait_for_health` returns True only
+on HTTP **200**, and `/v1/health` answers **503** whenever Redis is absent — which
+it is on this path (§42). With the subcommand patched in a scratch copy, the server
+came up and answered this on every poll until the 45-second timeout:
+
+```
+{"route": "/v1/health", "status": 503, "error_code": "internal", ...}
+error: the app did not answer /v1/health
+```
+
+**3. The environment cannot mint a key.** `env.setdefault("ADAPT_ENV",
+"development")` — the value is right for a dev server and wrong for `sandbox seed`,
+which would then fail with `KeyFormatError` (§41) after steps 1 and 2 are fixed.
+
+The README documents the hand-run path as primary and names this as broken, with
+the error strings, so a reader is not sent down it. Something should check this
+path in CI — a job that runs `dev_up.py --no-seed`, waits for the console URL and
+curls `/console` would have caught all three, and `make dev` is the first command
+the README used to offer. **Not fixed.**
