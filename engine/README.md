@@ -42,7 +42,7 @@ implemented, migrated and covered by a test that fails if it stops being true;
 | metrics | abstention and served rate from one denominator, every exclusion counted, Wilson intervals | `metrics/` |
 | tenancy | `FORCE` row-level security, an owner role with no runtime grants, an app role that cannot run DDL | `migrations/`, `db/` |
 | keys, credits, webhooks | minted once and stored as a digest; `granted = available + held + consumed + forfeited`; Standard Webhooks signatures | `auth/`, `credits/`, `webhooks/` |
-| console | six screens served at `/console` from the same process, reading four admin endpoints with the tenant key | `console/` |
+| console | three screens (overview, connections, learner) at `/console` from the same process, reading four endpoints with the tenant key | `console/` |
 | SDKs | generated clients with a quickstart each | `../sdk/` |
 
 **What it is not.** No learner-facing product, no authored content, no model
