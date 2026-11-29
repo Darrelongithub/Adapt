@@ -342,7 +342,22 @@ def cmd_seed(args: argparse.Namespace) -> int:
     print(f"credits granted (owner step): {credits_body['granted']} — the sandbox seeds a grant")
     print(f"wrote {STATE_FILE} (mode 600, key inside; it is a throwaway tenant)")
     print(f"seed took {time.monotonic() - started:0.1f}s")
-    print("\nnext: adapt sandbox demo")
+
+    # A stranger who has just seeded and cannot find the screen has a broken first
+    # five minutes. The console reads admin routes, so it wants the *tenant* key in
+    # the state file — printed here as a command rather than pasted, because the key
+    # is a credential and a transcript gets scrolled back to in a shared terminal.
+    key_command = (
+        'python -c "import json;' + f"print(json.load(open('{STATE_FILE}'))['key'])"
+    ) + '"'
+    learner = LEARNERS["steady"]
+    print(
+        "\nnext: adapt sandbox demo"
+        "\n      adapt console          # then open http://127.0.0.1:8000/console"
+        f"\n      key: {key_command}"
+        f"\n      learner to try: {learner} (seeded with {args.events} events;"
+        " the console's learner panel takes a learner id)"
+    )
     return 0
 
 

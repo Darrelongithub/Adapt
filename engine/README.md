@@ -6,84 +6,176 @@ how confident we are, and — when we are not — that we abstain. We do not
 operate learners: the tenant owns identity, rosters and content, and hands us an
 opaque `learner_id`.
 
-This is milestone 0: the skeleton that everything else hangs off. It has
-tenancy with row-level security, API keys, credits, encryption at rest, a
-health/version surface and no learning science yet. The learning engine is the
-next milestone; the shapes it must fit are fixed here on purpose, because the
-tenancy and the errors are the parts that are expensive to change later.
+It is past the skeleton. The learning loop is real end to end: observations go
+in, a mastery estimate comes out with an interval, a decision comes back with the
+claims behind it, and the decision can be replayed byte for byte from what it
+stored. Ten increments of build and cleanup sit behind this text, and
+the honest boundary — what is built, what is merely shaped, and what is not
+started — is `KNOWN_GAPS.md`, kept as one table so a reader can see the whole of
+it on a screen.
+
+Two product claims are worth stating up front, because they are the ones a review
+should test. **We abstain rather than guess**, and every abstention names the one
+thing that would change the answer (`METRICS.md`). **A number is only served when
+it is defensible**: below the evidence floor, an answer is a count and a need, not
+a value.
 
 Read these three files before writing code:
 
 | File | What it decides |
 |---|---|
 | `DECISIONS.md` | every choice a reader could reasonably have made differently, with the reason and what would make it wrong |
-| `KNOWN_GAPS.md` | what is not built, not tested, or not true yet — one table at the top, detail below |
+| `KNOWN_GAPS.md` | what is not built, not tested, or not true yet — a status table at the top, detail below |
 | `../docs/v2/INTEGRATION.md` | the host-facing contract: error codes, response shapes, what a host may rely on |
 
-## Six minutes from clone to a 200
+## What exists, precisely
 
-Linux or macOS, Python 3.12, and a PostgreSQL 16 (Docker is optional; a local
-server of any 16.x works).
+The engine is an HTTP service with a closed surface. Everything below is
+implemented, migrated and covered by a test that fails if it stops being true;
+`KNOWN_GAPS.md` is the list of what is *not*, and it is long on purpose.
+
+| Surface | What it does | Where |
+|---|---|---|
+| `POST /v1/observe` | up to 500 events per batch, idempotent by key; free text is hashed at the door, never stored | `api/observe.py`, `observe/` |
+| mastery | a shrunk BKT estimate with a Wilson interval, or an abstention that names the count that would unlock it | `mastery/`, `api/mastery.py` |
+| `POST /v1/decide` | one of four actions (`next_item_difficulty`, `spaced_review`, `worked_example`, `abstain`) with the claims that justify it | `decide/`, `api/decide.py` |
+| `/v1/decisions/{id}/replay` | recomputes a stored decision from its frozen inputs and fails on a single differing byte | `decide/service.py` |
+| metrics | abstention and served rate from one denominator, every exclusion counted, Wilson intervals | `metrics/` |
+| tenancy | `FORCE` row-level security, an owner role with no runtime grants, an app role that cannot run DDL | `migrations/`, `db/` |
+| keys, credits, webhooks | minted once and stored as a digest; `granted = available + held + consumed + forfeited`; Standard Webhooks signatures | `auth/`, `credits/`, `webhooks/` |
+| console | six screens served at `/console` from the same process, reading four admin endpoints with the tenant key | `console/` |
+| SDKs | generated clients with a quickstart each | `../sdk/` |
+
+**What it is not.** No learner-facing product, no authored content, no model
+training, no diagnosis. A host keeps identity and content and hands us an opaque
+`learner_id`; we answer with what to do next and how sure we are. When we are not
+sure, we abstain and say why — that abstention is a product feature, not an error
+path, and `METRICS.md` is how it is measured.
+
+## Six minutes from clone to a served decision
+
+Linux or macOS, Python 3.12, and nothing else: the bundled PostgreSQL ships with
+the dev extras, so Docker is not required. (The `docker compose` path exists and
+has never been exercised — `KNOWN_GAPS.md` §1.)
+
+Run steps 1–5 once, then 6–7 whenever you want the loop again. Every command below
+was run as written against a clean copy of this tree while this section was written.
 
 ```bash
-# 1. clone and install (about a minute)
+# 1. clone, install (~40 s on a warm wheel cache)
 git clone <repo> && cd <repo>/engine
-python3.12 -m venv .venv
+python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
-
-# 2. start PostgreSQL (pick one, ~15 s)
-.venv/bin/python scripts/dev_postgres.py   # no docker: bundled 16.x, prints a URL
-#   ...or, if you have docker (see KNOWN_GAPS §1 — this path is unexercised):
-docker compose up -d postgres
-
-# 3. create the two roles this engine depends on (owner and app)
-export ADAPT_TEST_DATABASE_URL=postgresql://postgres:adapt@localhost:5432/postgres
-.venv/bin/python scripts/bootstrap_db.py
-
-# 4. apply the schema
-export ADAPT_MIGRATION_DATABASE_URL=postgresql://adapt_owner:adapt-owner-dev-password@localhost:5432/postgres
-.venv/bin/python -m alembic upgrade head
-
-# 5. start it
-export ADAPT_ENV=development
-export ADAPT_DATABASE_URL=postgresql://adapt_app:adapt-app-dev-password@localhost:5432/adapt
-export ADAPT_MASTER_KEY=dev-master-key-32-bytes-long-xxxx
-export ADAPT_KEY_PEPPER=dev-pepper-synthetic-only
-.venv/bin/python -m uvicorn adapt_engine.main:app --port 8000
-
-# 6. ask it something
-curl -s localhost:8000/v1/health | jq
 ```
 
-`/v1/health` answers 200 when the process is up and its dependencies answer;
-`/v1/version` says which build. Neither requires a key — an operator checking a
-deploy should not need a credential.
+```bash
+# 2. PostgreSQL, in its own terminal — leave it running
+.venv/bin/python scripts/dev_postgres.py
+# prints the URL and: export ADAPT_TEST_DATABASE_URL='postgresql://postgres:@/postgres?host=/tmp/adapt_pg_dev'
+```
+
+```bash
+# 3. the two roles: adapt_owner (migrations) and adapt_app (runtime, DML only)
+export ADAPT_TEST_DATABASE_URL='postgresql://postgres:@/postgres?host=/tmp/adapt_pg_dev'
+ADAPT_BOOTSTRAP_DATABASE_URL="$ADAPT_TEST_DATABASE_URL" .venv/bin/python scripts/bootstrap_db.py
+# roles ready: adapt_owner (owner, migrations), adapt_app (runtime, DML only)
+```
+
+```bash
+# 4. the schema — 17 migrations, all reversible
+export ADAPT_MIGRATION_DATABASE_URL='postgresql://adapt_owner:@/postgres?host=/tmp/adapt_pg_dev'
+.venv/bin/alembic upgrade head
+```
+
+```bash
+# 5. the environment the sandbox and the server both read
+export ADAPT_ENV=test
+export ADAPT_DATABASE_URL='postgresql://adapt_app:@/postgres?host=/tmp/adapt_pg_dev'
+export ADAPT_MASTER_KEY=dev-master-key-32-bytes-long-xxxx
+export ADAPT_KEY_PEPPER=dev-pepper-synthetic-only
+```
+
+`ADAPT_ENV=test` and not `development` because key issuance accepts only `live`
+and `test` today, so `sandbox seed` fails under `development` with
+`KeyFormatError` — a reported defect, `KNOWN_GAPS.md` §41.
+
+```bash
+# 6. a throwaway tenant, three synthetic learners, and the loop in one command
+.venv/bin/adapt sandbox seed
+```
+
+Seed ends with the three lines a stranger needs — where the screen is, how to get
+the key it asks for, and which learner to type in:
+
+```
+next: adapt sandbox demo
+      adapt console          # then open http://127.0.0.1:8000/console
+      key: python -c "import json;print(json.load(open('.adapt-sandbox.json'))['key'])"
+      learner to try: learn-sandbox-steady (seeded with 24 events; the console's learner panel takes a learner id)
+```
+
+```bash
+# 7. the console, in its own terminal — it serves the API and the screens from one process
+.venv/bin/adapt console
+# console: http://127.0.0.1:8000/console
+```
+
+Open `http://127.0.0.1:8000/console` and paste the key from step 6's `key:` line
+(`.adapt-sandbox.json` is mode 600 and git-ignored; the tenant is disposable).
+The learner panel takes `learn-sandbox-steady` — a *seeded* learner, because
+`/v1/decide` for a learner the tenant has never observed is a `404
+learner_unknown`, correctly.
+
+Neither `/v1/health` nor `/v1/version` needs a key — an operator checking a deploy
+should not need a credential — and everything else under `/v1` does.
+
+`/v1/health` answers **503** on this sandbox, with
+`{"status":"unavailable","db":true,"redis":false}`. That is the endpoint telling
+the truth: it treats Redis as a required dependency, and the dev path ships none
+(`KNOWN_GAPS.md` §3). The onboarding consequence — a first command that is red on
+a healthy checkout — is §42.
 
 ## The demo, in one command
 
-Once the schema is applied and the environment above is exported, the sandbox
-provisions itself and runs the loop with timestamps:
-
 ```bash
-adapt sandbox seed    # tenant (deep), a connection, three synthetic learners
-adapt sandbox demo    # abstain -> needs -> serve -> replay, every number from a response
-adapt console         # http://127.0.0.1:8000/console — asks for the key, reads four endpoints
+.venv/bin/adapt sandbox demo   # abstain -> needs -> serve -> replay, every number from a response
 ```
 
-`seed` prints its API key once and writes `.adapt-sandbox.json` (mode 600) in the
-working directory. The learners are **synthetic and labelled as such**: a guesser
-(right about one time in five), a steady learner, and an over-confident one. The
-demo takes under three minutes on a clean checkout, and it prints an abstention
-rather than hiding one — if the engine declines, the transcript says so and names
-what it needs.
+It re-runs the loop with timestamps against the seeded tenant and prints an
+abstention rather than hiding one — if the engine declines, the transcript says so
+and names what it needs. The learners are **synthetic and labelled as such**: a
+guesser (right about one time in five), a steady learner, and an over-confident
+one.
 
-The SDKs live one level up, in `sdk/` (`sdk/README.md`): generated from this
-app's OpenAPI document, thin by design, with a `curl` example next to them.
+The SDKs live one level up, in `sdk/` (`sdk/README.md`): generated from this app's
+OpenAPI document, thin by design, with a `curl` example next to them. Against the
+sandbox above, from the repository root:
+
+```bash
+python3 -m venv /tmp/sdkvenv && /tmp/sdkvenv/bin/pip install -q ./sdk/python
+/tmp/sdkvenv/bin/python - <<'SNIP'
+import json
+from adapt_sdk import Client
+
+sandbox = json.load(open("engine/.adapt-sandbox.json"))
+client = Client("http://127.0.0.1:8000", sandbox["connection_key"])
+d = client.decide({"learner_id": "learn-sandbox-steady", "skill": "skill.fractions"})
+print(d["action"], d.get("reason"), d["claim_ids"])
+SNIP
+# next_item_difficulty None ['clm_0002', 'clm_0004']
+```
+
+The sandbox writes two credentials and they are not interchangeable: `key` is the
+tenant credential the console reads admin routes with, `connection_key` belongs to
+a connection and is what `observe` and `decide` accept — the split is the point
+(`DECISIONS.md` §8). And `learn-sandbox-steady` because it has been observed: a
+`learner_id` the tenant has never sent an event for is a `404 learner_unknown`,
+which is the correct answer rather than a bug.
 
 Provision a tenant and get its first key (owner credential):
 
 ```bash
-export ADAPT_MIGRATION_DATABASE_URL=postgresql://adapt_owner:...@localhost:5432/adapt
+export ADAPT_MIGRATION_DATABASE_URL='postgresql://adapt_owner:@/postgres?host=/tmp/adapt_pg_dev'
 .venv/bin/python scripts/provision_tenant.py --slug acme --name "Acme College"
 # prints tenant_id and one API key; the key is stored only as a digest
 curl -s -H "Authorization: Bearer <key>" localhost:8000/v1/whoami | jq
@@ -280,8 +372,12 @@ never by a migration.
 
 ## What is open
 
-See `KNOWN_GAPS.md` for the table and the detail. The short version: Redis has
-never been reachable, the rate limiter is per process, the console screens are
-owed, rotation has a command but no scheduler, data-key rotation does not exist,
-webhooks have never reached a real receiver and nothing schedules the dispatcher
-(§1a), and the learning model itself is increment 3.
+See `KNOWN_GAPS.md` for the status table and the detail; it is the only list that
+is maintained. The short version, as of the last increment: webhook delivery has
+never left the process and nothing schedules it (§1a), Redis has never been
+reachable so the rate limiter is per process (§3, §6), rotation has a command and
+no scheduler (§12), no error path has ever been put through the crypto logger
+(§13), data-key rotation does not exist (§14), the mastery estimate is calibrated
+on one generator (§16), the console's screenshot is rendered rather than
+screenshotted (§30), the OpenAPI document has no request bodies (§31), and
+`sandbox seed` cannot mint a key outside `live`/`test` (§41).

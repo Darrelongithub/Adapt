@@ -45,7 +45,7 @@ from adapt_engine.decide.constructs import (
     TARGET_SUCCESS,
 )
 from adapt_engine.errors import AdaptError
-from adapt_engine.levels import level_name, level_object
+from adapt_engine.levels import level_object
 from adapt_engine.mastery import bkt
 from adapt_engine.mastery.bkt import Params, State
 from adapt_engine.mastery.service import MIN_TRIALS, Prior, prior_for, served_body
@@ -866,8 +866,3 @@ def _round(value: float) -> float:
 
 def _json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
-
-
-def action_level(action: str) -> str:
-    """The level a body's action is served at, for the log line."""
-    return level_name(1) if action in ACTIONS else level_name(0)
