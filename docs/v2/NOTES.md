@@ -95,6 +95,10 @@ defects rather than refinements.
   `cognitive_support`, where pressure to continue is a prohibited pattern.
 * **The privacy allowlist is a product feature**, not a compliance chore: it is enforceable in code and
   shown to the user verbatim.
+* **Verify a PR against its `headRefOid`, never a remembered branch name.** A branch name is a pointer
+  that moves between increments; a diff taken against the wrong base looks exactly like evidence —
+  "0 added, 29 removed" was the previous PR's tip compared against a `main` that had since gained the
+  section. Quote the SHA you diffed.
 * **A test client that reads the response after the handler returns cannot see an ordering bug.**
   `TestClient` collects the body only once the app callable has finished, so a dependency teardown that
   commits late is invisible to it — 768 green tests, and a freshly minted key that 401s on the next
