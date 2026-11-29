@@ -439,7 +439,8 @@ that lets the teardown do its committing has already promised something it has n
 local uvicorn: the client held the response **0.40 s before the commit** — long enough for a host to
 receive a key and be refused with it.
 
-**The rule:** build the response model, commit, then return. Committing expires the ORM identity map,
+**The rule**, implemented as `commit_before_promise(conn)` in `db/tenant.py` — named in the contract so a
+reviewer can grep for it: **build the response model, commit, then return.** Committing expires the ORM identity map,
 so any read *after* the commit re-selects the row in a transaction where `adapt.tenant_id` is no longer
 set — under row-level security that reads nothing. Build the object first; never read afterwards.
 
@@ -447,6 +448,13 @@ set — under row-level security that reads nothing. Build the object first; nev
 routes that hand out secrets; **still open on `PATCH`/`DELETE`**, where the violation is
 security-shaped rather than availability-shaped. `engine/KNOWN_GAPS.md` §40 carries the exact test that
 must accompany the fix.
+
+**The scope of the rule, because a sweep proved it has one.** A handler on the *request-scoped*
+connection (`tenant_connection`, `ingest_connection`) must commit before it returns. A handler that
+**owns its own transaction is outside the rule** and must not be given the helper —
+`POST /v1/admin/credits/grants` opens and closes its own transaction inside the handler, so its commit
+already precedes its response. The rule is about **who owns the transaction**, not about which routes
+write.
 
 **And the testing rule that follows:** a client which collects the response body after the app callable
 returns can never observe this ordering — `TestClient` hid it across 768 green tests. **An
