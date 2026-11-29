@@ -179,8 +179,11 @@ reassurance.
 
 ## 10. Open items
 
-1. DPIA template: write it before the first institutional conversation, not after.
+1. ~~DPIA template~~ — **written**: `DPIA.md`. Part A is complete and code-referenced; Part B is the
+   controller's per deployment; Part C is the sign-off. Not signed for anyone, by design.
 2. Transfer mechanism for a Kenya-first region if one exists; otherwise EU + s.49 safeguards.
 3. Retention defaults — 24 months for events is a starting position, not a decision.
-4. Whether `cognitive_support` requires **explicit** consent (sensitive data) on top of the general
-   consent scopes. I think yes, and it should be a separate toggle.
+4. ~~Whether `cognitive_support` requires explicit consent~~ — **yes, and separately**: `CONSENT_COGNITIVE.md`
+   specifies the grant object, the five states, withdrawal, the text rules, and what must exist before
+   the profile ships. It also notes that `consent_withheld` is currently an unreachable reason code,
+   because there is no consent store — the document is the requirement that creates it.
