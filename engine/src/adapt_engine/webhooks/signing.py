@@ -36,7 +36,6 @@ import base64
 import hashlib
 import hmac
 import re
-import secrets
 import time
 from dataclasses import dataclass
 from enum import StrEnum
@@ -108,11 +107,6 @@ class MemorySeenIds:
         while len(self._entries) >= self._capacity:
             oldest = min(self._entries, key=lambda key: self._entries[key])
             del self._entries[oldest]
-
-
-def new_msg_id() -> str:
-    """A message id: ``msg_`` + 32 hex characters, the same shape Standard uses."""
-    return "msg_" + secrets.token_hex(16)
 
 
 def _key(secret: str) -> bytes:

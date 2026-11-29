@@ -5,38 +5,80 @@ environment it claims to be for. They are listed rather than implied: an
 unverified acceptance line that nobody wrote down becomes a false claim in a
 month.
 
-Last updated: M1 increment 6 (abstention metrics). §23 and the `decision_unknown`
-half of §24 are closed; §25-§27 record what the flag fixes and the metering proof
-leave open; §28 records what the metrics endpoint cannot count and why.
+Last updated: M1 increment 11 (housekeeping). The ledger below replaces the old
+"standing gaps at a glance" table: every entry now carries a status, and the five
+entries that had drifted (§30, §34, §36, §37, §40) were re-checked against the tree
+rather than restated. §41 is new and is a **defect**, not an unverified claim — it
+was found by the clean-clone rehearsal and is reported for its own increment rather
+than fixed in a cleanup diff.
 
-## Standing gaps at a glance
+## The ledger
 
-Every gap below is described in a section further down. This table exists
-because a reader should not have to read twelve sections to learn that Redis
-has never been reachable.
+Every gap in this file, with a status. **OPEN** means the claim is still
+unverified or the work is still undone; **FIXED** means something in the tree now
+does what the entry said was missing; **CLOSED** means the question was settled
+(usually by a decision, sometimes by the doc's owner) and the reasoning is in the
+section. Nothing is deleted when it closes: a future reader is entitled to see
+what was considered and rejected, and several entries below exist precisely so
+that a rejected option is not silently re-proposed.
 
-| Gap | Since | Risk if ignored | Tracked in |
-|---|---|---|---|
-| `docker compose up postgres` has **never been run** — the compose file and `Dockerfile` are written, not exercised | increment 1 | the documented path to a running database may not work | §1 |
-| No **3.12 image**: CI runs a 3.12 interpreter (green, two jobs), the `Dockerfile` is unbuilt | increment 1 | the container is unverified; the local interpreter is 3.11 | §2 |
-| **No Redis** has ever answered: the limiter falls back to in-process state | increment 1 | rate limits do not hold across replicas | §3 |
-| No **rotation command or job**: `scripts/rotate_master_key.py` exists, nothing schedules or verifies a rotation | increment 5 | a compromised master key has no dated, rehearsed response | §12 |
-| **Data-key rotation unsupported**: one data key per tenant, no version history | increment 5 | a single tenant's key cannot be rotated without orphaning rows | §14 |
-| **Console screens owed**: credit usage, ledger listing, key management, learner inspector, failure review | increment 4 | operators work from `psql` and a CLI | §8, §9, §11 |
-| **Per-process limiter** and in-memory auth cache: nothing is shared | increment 3 | two replicas allow twice the failures | §6 |
-| **Webhooks have never reached a real receiver**: the transport is exercised against a fake | increment 1 (M1) | TLS, DNS, a receiver's real behaviour, and a proxy in the way are unverified | §1 |
-| **Nothing schedules the dispatcher**: `run(now=...)` is called by tests, not by a worker | increment 1 (M1) | deliveries sit pending until a worker exists | §1 |
-| **Webhook delivery is off by default** (`ADAPT_WEBHOOK_DELIVERY`) | increment 1 (M1) | turning it on is the untested path | §1 |
-| **`tab_hidden` cannot be set**: the event allowlist has no visibility channel, so one documented flag never fires | increment 2 (M1) | a flag the docs name is silently always false | §2b |
-| **Event duplicates are refused in code, not by a constraint**: a partitioned table cannot carry a global unique index | increment 2 (M1) | two concurrent batches could insert the same `(learner, session, seq)` | §2c |
-| **Nothing schedules `ensure_event_partitions.py`**: partitions are created 24 months ahead by the migration | increment 2 (M1) | after the window, events land in the default partition and lose pruning | §2d |
-| **Observe stores events; nothing reads them back yet** | increment 2 (M1) | 400k rows are accumulated unverified until increment 3 consumes them | §2e |
-| **The 400k-event load test ran on a dev PostgreSQL**, not the image or a tuned server | increment 2 (M1) | the µs/event figure is relative, not a capacity plan | §2f |
-| **Metering is proved for `decide` only**: `predict` and `probe` are priced and do not exist | increment 5 | a new route could bill without an empty-ledger test | §26 |
-| **Credit exhaustion under load is untested**: nothing has run a tenant to zero | increment 5 | the `402` before the reservation, and the fairness codes under concurrency, are unverified | §26 |
-| **The metering corpus is one seed**: 176/24 is an arithmetic check, not a distribution | increment 5 | quoting it as a product metric would overstate it | §27 |
-| **Five metric series are `null`**: refusals, errors and the three axes have no store | increment 6 | a dashboard will show "unmeasured" where a buyer expects 0 | §28 |
-| **`abstention_polling` is calibrated on one fixture**: the baseline is a median, the threshold is 5× by contract | increment 6 | a tenant with uniformly high retries never alerts, and a real polling host in a quiet tenant is invisible | §28 |
+**Why "FIXED" cites a PR and not a commit SHA.** `main` in this repository is
+delivered as a **parentless root commit** — `git rev-list --count HEAD` on a fresh
+clone returns `1`, and every merge replaces the whole tree with a new root. No
+commit SHA survives a merge, so a ledger that cited one would cite a dead object.
+PR numbers do survive, and they are what a reader can actually open.
+
+| § | The gap, in one line | Status |
+|---|---|---|
+| 1a | Webhook delivery has never left the process | OPEN |
+| 2b | `tab_hidden` is in the vocabulary and cannot be recorded | OPEN |
+| 2c | Event dedupe is a query, not a constraint | OPEN |
+| 2d | Nothing schedules the partition maintenance | OPEN |
+| 2e | Nothing reads learning events back yet | **FIXED** — increment 4: `decide/service.py` reads `learning_events` for evidence and for the data-quality share |
+| 2f | The load test ran on a development database | OPEN |
+| 1 | `docker compose up` has never been run | OPEN |
+| 2 | The image has never been built | OPEN |
+| 3 | Redis has never been reachable | OPEN |
+| 4 | No HTTP surface is tenant-scoped yet | CLOSED by increment 3 |
+| 5 | The error-code guard passes because the doc says so | OPEN — by design, see §5 |
+| 6 | The rate limiter is per process | OPEN |
+| 7 | Keys expire; nothing rotates or sweeps them | OPEN |
+| 8 | The credits ledger records consumption; nothing lists it back | OPEN |
+| 9 | System audit rows are readable only by the owner | OPEN |
+| 10 | `last_used_at` is approximate, and nothing reads it | OPEN |
+| 11 | `/v1/admin/keys/{id}/expiry` exists; no UI calls it | OPEN |
+| 12 | Rotation has a command; it has no schedule | OPEN |
+| 13 | The crypto path logs nothing | OPEN — a property of not writing code, see §13 |
+| 14 | A tenant data key is per tenant, and there is no version history | OPEN |
+| 15 | `data_key_ids` is a global table (second RLS exception) | OPEN — documented exception |
+| 16 | The mastery estimate is calibrated on one generator | OPEN |
+| 17 | The guesser guarantee holds statistically | OPEN |
+| 18 | Mastery has no rate limit, no pruning, no tier | OPEN |
+| 19 | The refit counts every flag except `repeat` | OPEN |
+| 20 | Golden files pin branches, not the distribution | OPEN |
+| 21 | One unreproduced teardown error | OPEN |
+| 22 | `consent_withheld` is in the vocabulary and cannot be served | OPEN — and now the gate before M3.5: `CONSENT_COGNITIVE.md` §9 |
+| 23 | `straight_line` flagged a genuine run of correct answers | CLOSED by increment 5 |
+| 24 | `decide` has some of its codes; decisions are not erased | OPEN — the `decision_unknown` half is closed, the erasure half is not |
+| 25 | `rapid_guess` no longer fires on a fast correct answer | OPEN — the cost of the fix, see §25 |
+| 26 | Metering is proved for `decide`, and only `decide` is billed | OPEN |
+| 27 | The metering corpus is one seed and one shape | OPEN |
+| 28 | The metrics endpoint cannot count refusals, errors, or the three axes | OPEN |
+| 29 | No `data_quality` abstention survives in the corpus | OPEN |
+| 30 | The console screenshot is rendered, not screenshotted | OPEN — reworded in increment 11: **which** parts are faithful and which are approximations, see there |
+| 31 | The OpenAPI document has no request bodies | OPEN |
+| 32 | The console cannot show a connection's last event or volume | OPEN |
+| 33 | The sandbox level sentence is true only because the tier is `deep` | OPEN |
+| 34 | A window with two naive timestamps names only one of them | OPEN — re-verified in increment 11 against a live server, see there |
+| 35 | `decide` and `decisions/{id}/replay` disagree about their own noun | OPEN — won't fix at M1, the SDK has shipped both |
+| 36 | The `serving` mark is a chip, and §5 does not name a chip | **CLOSED** — the doc's owner added the inline chip row (`CONSOLE_STYLE.md` §5, PR #61) |
+| 37 | The chip is 11px and the type scale is five steps | **CLOSED** — `CONSOLE_STYLE.md` §4 is now six steps with 11px reserved for chips (PR #64), and `test_the_type_scale_is_the_documented_one` holds it |
+| 38 | A short id is an identity the screen cannot be sure of | OPEN |
+| 39 | `threshold_multiple` is a response field with no SDK method | OPEN |
+| 40 | Revoke and pause answer before they take effect | **CLOSED** by increment 10 (PR #66): all five state-change routes commit before they answer, and the sweep found four more |
+| 41 | `ADAPT_ENV=development` (and `staging`) cannot issue an API key | OPEN — found by the increment-11 clean-clone rehearsal; reported, not fixed |
+| 42 | A healthy checkout answers `/v1/health` with 503 | **OPEN** — found by the increment-11 rehearsal, see §42 |
+| 43 | `make dev` (`scripts/dev_up.py`) cannot reach a running server | **OPEN** — three independent causes, reproduced; see §43 |
 
 ## 1a. Webhook delivery has never left the process
 
@@ -593,8 +635,20 @@ There is no headless browser in this environment and none is installed in CI: no
 walks the vnode tree the console's own renderer produces and lays the text out as
 SVG; `scripts/console_shot.py` draws the same block model to PNG with Pillow.
 
-So `docs/console/*.png` is a faithful picture of the console's **content and
-order** and not of its CSS layout, spacing or fonts. When a browser is available
+So what the committed images are, precisely:
+
+* **Faithful:** the text of every value and label, the order of the blocks, which
+  value is marked and in which colour, and every position in whole pixels — because
+  both renderers take the palette from `styles.css` itself and `CONSOLE_STYLE.md` §6
+  gate 4 proves it by editing the stylesheet and finding the edit in the pixels.
+* **Approximation:** letter-spacing, line-height, the exact width of a column, and
+  any browser behaviour the block model does not model (wrapping, subpixel layout).
+* **Not represented at all:** fonts. There is no serif TTF in this environment, so
+  the PNG draws headings in a substituted face; the committed SVG names the stack and
+  renders correctly in a browser.
+
+The distinction matters when reading a screenshot claim: "the accent is on the wrong
+number" is checkable in the image, "the heading sits 2px low" is not. When a browser is available
 (Playwright in CI, or a developer's machine), the right move is to replace the
 rasteriser with a real screenshot and keep the text assertions, which are the ones
 that catch a wrong number. The committed SVG/JSON sidecar is the reproducible
@@ -646,6 +700,13 @@ raising, which changes the error envelope for every route that validates more th
 one parameter — a contract change for a message, so the increment-8 audit records
 it here instead. **Not fixed, by choice.**
 
+*Re-checked in increment 11 (this entry was on the "probably stale" list) against a
+live server: still true.* Sending both boundaries naive returns
+`details.field = "to"` with no mention of `from`; dropping the offset from `from`
+alone returns `details.field = "from"`. So the route names whichever field it read
+**last**, not both, and a caller fixing `to` and retrying gets the same 422 about
+`from`. The entry stands.
+
 ## 35. `POST /v1/decide` and `POST /v1/decisions/{id}/replay` disagree about their own noun
 
 One route is singular and a verb, the other plural and a noun. Both are documented
@@ -654,6 +715,12 @@ SDK has produced — including the two in this repository. It was found by writi
 the audit test and getting a 404 from a URL that read as if it should exist, which
 is the argument for fixing it at the next breaking version and not tonight.
 **Won't fix at M1.**
+
+*Re-checked in increment 11: still true, and still correctly deferred.* Both routes
+are in the generated SDK, both SDKs are checked into the tree and tested, and the
+rename belongs in a `/v2` with a deprecation window — `INTEGRATION.md` §9 already
+promises twelve months between notice and sunset, so the cost of waiting is lower
+than the cost of breaking two clients to tidy a noun.
 
 ## 36. The console's `serving` mark is a chip, and §5 does not name a chip
 
@@ -665,6 +732,12 @@ row, at cell size. It is in the stylesheet, it is counted by gate 3, and it is
 **not** in the spec. Either the spec gains a row or the chip goes; the console
 should not be the only place that knows the grammar.
 
+**CLOSED (increment 11):** the spec gained the row. `CONSOLE_STYLE.md` §5 now
+carries an **Inline chip** element — `--blue-soft` fill, `--blue` text, 11px/600
+uppercase, one per row, and the rule that a chip is the screen's single accent
+element only when the serving level is the point of the screen. The console's
+implementation and the spec agree, and gate 3 counts the accented chip.
+
 ## 37. The chip is 11px and the type scale is 26 / 19 / 15 / 13 / 12
 
 `CONSOLE_STYLE.md` §4 says "one type scale … no sizes between them";
@@ -673,8 +746,16 @@ more specific rule about the component, so the chip is 11px — an uppercase,
 letter-spaced, blue-on-blue-soft label whose job is to be scanned rather than read.
 It is recorded here because the next person to add a 11px anything (a caption, a
 tag, "just this once") will quote §5, and the answer has to be that §5 named one
-component and not a second scale. **Not fixed: it is a docs conflict, and the docs
-are the reviewer's.** Either §4 gains 11px for chips or §5 loses the chip.
+component and not a second scale.
+
+**CLOSED (increment 11):** the doc's owner settled it — §4 is now **six steps**,
+26 / 19 / 15 / 13 / 12 / 11, with 11px *reserved* for inline chips and
+micro-labels and the sentence "if a size is needed that is not on this list, the
+layout is wrong, not the scale". That sentence is now a gate:
+`test_the_type_scale_is_the_documented_one` parses every `font-size` out of the same
+`styles.css` both renderers read, and fails on anything off the list (red first with
+a stray `14px`: `off the scale: [14]`). The console did not move; the conflict was
+in the doc.
 
 ## 38. A short id is an identity the screen cannot be sure of
 
@@ -714,3 +795,130 @@ next* request — `403 connection_paused` for a paused connection, `401 unauthor
 for a revoked one. The sweep that closed it also found four more routes with the
 same window (`decide`, `replay`, `observe`, `learners`), all fixed; `DECISIONS.md`
 §24.6 has the table, including the one route that did not need changing and why.
+
+## 41. `ADAPT_ENV=development` and `staging` cannot issue an API key
+
+**Found by:** the increment-11 clean-clone rehearsal, following `README.md` verbatim.
+**Status:** OPEN. Reported rather than fixed, because it is a behaviour bug and this
+increment is housekeeping.
+
+`config._ALLOWED_ENVS` accepts four environments — `development`, `test`, `staging`,
+`production` — but `auth.keys.generate_key` only accepts the two *key* environments,
+`live` and `test`, and `provisioning.provision` passes `settings.env` straight
+through with no mapping:
+
+```python
+issued = issue_api_key(..., env=settings.env, ...)   # provisioning.py
+...
+full_key, prefix = generate_key(env)                 # auth/keys.py
+raise KeyFormatError(f"env must be one of {KEY_ENVS}")
+```
+
+So with the environment the README tells you to export:
+
+```
+$ export ADAPT_ENV=development
+$ adapt sandbox seed
+...
+adapt_engine.auth.keys.KeyFormatError: env must be one of ('live', 'test')
+```
+
+Two things make this worse than a bad error message:
+
+* **`staging` is affected too**, and it is a real deployment rather than a laptop.
+  `scripts/provision_tenant.py` calls the same `provision()`, so the documented
+  owner path for creating a tenant cannot work in staging at all.
+* **Provisioning is not atomic under this failure.** The tenant row and its data key
+  are committed inside `tenant_transaction`; `issue_api_key` runs *after* that block
+  commits. A failed seed therefore leaves a tenant with no key, and the retry is
+  refused by the unique slug: `error: tenant 'rehearsal' already exists`. The
+  operator's recovery is a manual delete.
+
+The mapping already exists one file over: `auth.deps.expected_key_env` maps
+`production → live` and everything else → `test` when *validating* a key. Fixing
+this is that mapping applied at issuance, plus a test that provisions a tenant in
+each of the four environments — and, if the orphan is to be fixed with it, moving
+key issuance inside the transaction. **Deliberately not in this diff:** it changes
+what a deployment does, and it wants its own review.
+
+## 42. A healthy checkout answers `/v1/health` with 503
+
+**Found by:** the increment-11 clean-clone rehearsal, as the first command a
+stranger runs once the server is up.
+**Status:** OPEN. Reported rather than fixed: changing when health is red is a
+behaviour change, and this increment has none.
+
+`/v1/health` ANDs two probes and answers 503 if either is false:
+
+```python
+db_ok, redis_ok = await asyncio.gather(bounded_probe(db_check), bounded_probe(redis_check))
+ok = db_ok and redis_ok  # api/health.py
+if not ok:
+    response.status_code = 503
+```
+
+The dev path this README documents runs a bundled PostgreSQL and **no Redis** —
+by design, since §3 records that Redis has never been reachable and §6 that the
+rate limiter is per process. So the first thing a new reader runs returns:
+
+```
+$ curl -s -o /dev/null -w '%{http_code}' localhost:8000/v1/health
+503
+$ curl -s localhost:8000/v1/health
+{"status":"unavailable","version":"0.1.0","commit":"unknown","db":true,"redis":false,"capabilities":{...}}
+```
+
+while `/v1/version` answers 200 and the whole loop — seed, demo, decide, the
+console — works. A stranger cannot tell "my setup is broken" from "this endpoint
+requires a dependency the guide does not install", and the reasonable conclusion
+is that the setup is broken.
+
+What red should mean has three defensible answers: probe Redis only when
+`ADAPT_REDIS_URL` is configured (the honest reading of an optional dependency);
+split liveness from readiness so the load balancer asks the question it actually
+has; or keep 503 and accept that the documented first command is red. That is the
+surface owner's decision, not a cleanup, so the README now states the 503 for this
+sandbox and points here. **Not fixed.**
+
+## 43. `make dev` and `scripts/dev_up.py` cannot reach a running server
+
+**Found by:** the increment-11 merge of PR #69 into this branch, which is where the
+script arrived. Reproduced on a fresh database in a scratch copy of the merged
+tree, then again with one line patched, to separate the causes.
+**Status:** OPEN. Three causes, each a behaviour change to fix, so all three are
+reported rather than folded into a housekeeping diff.
+
+`dev_up.py` runs bootstrap, migrations and the server in sequence, then seeds. On a
+fresh database it gets as far as "serving" and stops:
+
+```
+— serving on http://127.0.0.1:8021
+usage: adapt sandbox [-h] {seed,demo} ...
+adapt sandbox: error: argument action: invalid choice: 'console' (choose from 'seed', 'demo')
+error: the app did not answer /v1/health
+```
+
+**1. The wrong subcommand.** The script spawns
+`adapt sandbox console --port …`; `console` is registered on the top level
+(`adapt console`), and `sandbox` accepts only `seed` and `demo`. The server never
+starts, so nothing after it can.
+
+**2. The health gate is unsatisfiable here.** `_wait_for_health` returns True only
+on HTTP **200**, and `/v1/health` answers **503** whenever Redis is absent — which
+it is on this path (§42). With the subcommand patched in a scratch copy, the server
+came up and answered this on every poll until the 45-second timeout:
+
+```
+{"route": "/v1/health", "status": 503, "error_code": "internal", ...}
+error: the app did not answer /v1/health
+```
+
+**3. The environment cannot mint a key.** `env.setdefault("ADAPT_ENV",
+"development")` — the value is right for a dev server and wrong for `sandbox seed`,
+which would then fail with `KeyFormatError` (§41) after steps 1 and 2 are fixed.
+
+The README documents the hand-run path as primary and names this as broken, with
+the error strings, so a reader is not sent down it. Something should check this
+path in CI — a job that runs `dev_up.py --no-seed`, waits for the console URL and
+curls `/console` would have caught all three, and `make dev` is the first command
+the README used to offer. **Not fixed.**

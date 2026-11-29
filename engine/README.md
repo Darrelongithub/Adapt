@@ -6,13 +6,18 @@ how confident we are, and — when we are not — that we abstain. We do not
 operate learners: the tenant owns identity, rosters and content, and hands us an
 opaque `learner_id`.
 
-It is at milestone 1: tenancy with row-level security, API keys, a metered
+It is past the skeleton. Tenancy with row-level security, API keys, a metered
 credit ledger, encryption at rest, per-construct mastery with intervals, an
 **abstention** when the evidence does not support an answer, a decision log that
 replays byte-identically, an abstention/served metrics report with counted
 exclusions, generated SDKs, and a console that renders all of it without inventing
 a number. What it still does not have — probe instruments, calibration, the
 reference host — is in `KNOWN_GAPS.md`, and that file is the honest one.
+
+Two claims a review should test, because they are the product. **We abstain rather
+than guess**, and every abstention names the one thing that would change the
+answer. **A number is only served when it is defensible**: below the evidence
+floor the answer is a count and a need, not a value.
 
 Read these three files before writing code:
 
@@ -22,9 +27,35 @@ Read these three files before writing code:
 | `KNOWN_GAPS.md` | what is not built, not tested, or not true yet — one table at the top, detail below |
 | `../docs/v2/INTEGRATION.md` | the host-facing contract: error codes, response shapes, what a host may rely on |
 
-## One command from clone to a console
+## What exists, precisely
 
-Linux or macOS, **Python 3.12** (not 3.13, not 3.14 — the pins are 3.12), and no Docker.
+The engine is an HTTP service with a closed surface. Everything below is
+implemented, migrated and covered by a test that fails if it stops being true;
+`KNOWN_GAPS.md` is the list of what is *not*, and it is the honest one.
+
+| Surface | What it does | Where |
+|---|---|---|
+| `POST /v1/observe` | up to 500 events per batch, idempotent by key; free text is hashed at the door, never stored | `api/observe.py`, `observe/` |
+| mastery | a shrunk BKT estimate with a Wilson interval, or an abstention that names the count that would unlock it | `mastery/`, `api/mastery.py` |
+| `POST /v1/decide` | one of four actions (`next_item_difficulty`, `spaced_review`, `worked_example`, `abstain`) with the claims that justify it | `decide/`, `api/decide.py` |
+| `/v1/decisions/{id}/replay` | recomputes a stored decision from its frozen inputs and fails on a single differing byte | `decide/service.py` |
+| metrics | abstention and served rate from one denominator, every exclusion counted, Wilson intervals | `metrics/` |
+| tenancy | `FORCE` row-level security, an owner role with no runtime grants, an app role that cannot run DDL | `migrations/`, `db/` |
+| keys, credits, webhooks | minted once and stored as a digest; `granted = available + held + consumed + forfeited`; Standard Webhooks signatures | `auth/`, `credits/`, `webhooks/` |
+| console | three screens (overview, connections, learner) at `/console` from the same process, reading four endpoints with the tenant key | `console/` |
+| SDKs | generated clients with a quickstart each | `../sdk/` |
+
+**What it is not.** No learner-facing product, no authored content, no model
+training, no diagnosis. A host keeps identity and content and hands us an opaque
+`learner_id`; we answer with what to do next and how sure we are. When we are not
+sure, we abstain and say why — that abstention is a product feature, not an error
+path, and `METRICS.md` is how it is measured.
+
+## From clone to a served decision
+
+Linux or macOS, **Python 3.12** (not 3.13, not 3.14 — the pins are 3.12), and no
+Docker: the bundled PostgreSQL ships with the dev extras. Every command below was
+run as written against a fresh database while this section was written.
 
 ```bash
 # 1. install — check the interpreter, do not assume it
@@ -34,93 +65,151 @@ python3.12 --version         # must print Python 3.12.x  (Fedora: dnf install py
 python3.12 -m venv .venv
 .venv/bin/python --version   # must print Python 3.12.x — verify, do not assume
 .venv/bin/pip install -e ".[dev]"
-
-# 2. everything else, in one command
-.venv/bin/python scripts/dev_up.py        # or: make dev
 ```
-
-`dev_up.py` starts the bundled PostgreSQL if you have not supplied a URL, creates the two roles
-and the database, migrates to head, serves the app, seeds a synthetic tenant, and prints:
-
-```
-console      http://127.0.0.1:8000/console
-detail view  learner learn-sandbox-steady
-admin key    ak_dev_...
-```
-
-Paste the key into the console, put that learner in the detail field, and you are looking at the
-abstention/served pair. Ctrl-C stops the server and the database together.
-
-### What it does, if you would rather run it by hand
-
-Each step is a script you can run alone; `dev_up.py` is only the sequencing.
 
 ```bash
-# a database: bundled (prints a socket URL) or your own postgres:16
-.venv/bin/python scripts/dev_postgres.py     # leave running; prints postgresql://postgres:@/postgres?host=/tmp/adapt_pg_dev
-export URL='postgresql://postgres:@/postgres?host=/tmp/adapt_pg_dev'
+# 2. PostgreSQL, in its own terminal — leave it running
+.venv/bin/python scripts/dev_postgres.py
+# prints: postgresql://postgres:@/postgres?host=/tmp/adapt_pg_dev
+#         export ADAPT_TEST_DATABASE_URL='postgresql://postgres:@/postgres?host=/tmp/adapt_pg_dev'
+```
 
-# roles + the database (idempotent; creates ADAPT_DATABASE_NAME if it does not exist)
-export ADAPT_DATABASE_NAME=adapt
-.venv/bin/python scripts/bootstrap_db.py     # reads ADAPT_BOOTSTRAP_DATABASE_URL, else ADAPT_TEST_DATABASE_URL, else the URL it prints
+```bash
+# 3. the two roles — adapt_owner (migrations) and adapt_app (runtime, DML only)
+export ADAPT_TEST_DATABASE_URL='postgresql://postgres:@/postgres?host=/tmp/adapt_pg_dev'
+ADAPT_BOOTSTRAP_DATABASE_URL="$ADAPT_TEST_DATABASE_URL" .venv/bin/python scripts/bootstrap_db.py
+# roles ready: adapt_owner (owner, migrations), adapt_app (runtime, DML only)
+```
 
-# schema, as the owner role
+```bash
+# 4. the schema — 17 migrations, all reversible, up to 0017_replays_append_only
 export ADAPT_MIGRATION_DATABASE_URL='postgresql://adapt_owner:@/postgres?host=/tmp/adapt_pg_dev'
-.venv/bin/python -m alembic upgrade head
+.venv/bin/alembic upgrade head
+```
 
-# serve, as the app role
-export ADAPT_ENV=development
-export ADAPT_DATABASE_URL='postgresql://adapt_app:@/adapt?host=/tmp/adapt_pg_dev'
+```bash
+# 5. the environment the sandbox and the server both read
+export ADAPT_ENV=test
+export ADAPT_DATABASE_URL='postgresql://adapt_app:@/postgres?host=/tmp/adapt_pg_dev'
 export ADAPT_MASTER_KEY=dev-master-key-32-bytes-long-xxxx
 export ADAPT_KEY_PEPPER=dev-pepper-synthetic-only
-.venv/bin/adapt sandbox console --port 8000
+```
 
-# in another shell: a tenant, a key, three learners
+`ADAPT_ENV=test` and not `development` because key issuance accepts only `live`
+and `test` today, so `sandbox seed` fails under `development` with
+`KeyFormatError` — a reported defect, `KNOWN_GAPS.md` §41. It is also why
+`make dev` does not run: see the note below.
+
+```bash
+# 6. a throwaway tenant, three synthetic learners, and the loop in one command
 .venv/bin/adapt sandbox seed
 ```
 
-### When it goes wrong, it is one of these four
+Seed ends with the three lines a stranger needs — where the screen is, how to get
+the key it asks for, and which learner to type in:
+
+```
+next: adapt sandbox demo
+      adapt console          # then open http://127.0.0.1:8000/console
+      key: python -c "import json;print(json.load(open('.adapt-sandbox.json'))['key'])"
+      learner to try: learn-sandbox-steady (seeded with 24 events; the console's learner panel takes a learner id)
+```
+
+```bash
+# 7. the console, in its own terminal — API and screens from one process
+.venv/bin/adapt console
+# console: http://127.0.0.1:8000/console
+```
+
+Paste the key from step 6's `key:` line (`python -c "import json;print(json.load(open('.adapt-sandbox.json'))['key'])"`).
+`.adapt-sandbox.json` is mode 600 and git-ignored; the tenant is disposable. The
+learner panel takes `learn-sandbox-steady` — a *seeded* learner, because
+`/v1/decide` for a learner the tenant has never observed is a `404
+learner_unknown`, which is the correct answer rather than a bug.
+
+`/v1/version` needs no key: an operator checking a deploy should not need a
+credential. `/v1/health` needs none either, and on this sandbox it answers **503**
+with `{"status":"unavailable","db":true,"redis":false}` — it treats Redis as
+required, and the dev path ships none (`KNOWN_GAPS.md` §3). The onboarding
+consequence, including why it breaks `make dev`, is §42 and §43.
+
+### `make dev` exists and does not run yet
+
+`scripts/dev_up.py` (207 lines, added in PR #69) is meant to do steps 2–7 in one
+command. It does not, for three compounding reasons, all reported in
+`KNOWN_GAPS.md` §43 and none fixed here — each is a behaviour change:
+
+```
+— serving on http://127.0.0.1:8021
+usage: adapt sandbox [-h] {seed,demo} ...
+adapt sandbox: error: argument action: invalid choice: 'console' (choose from 'seed', 'demo')
+error: the app did not answer /v1/health
+```
+
+It calls `adapt sandbox console`, which is a top-level command (`adapt console`);
+it gates on a `/v1/health` **200**, which this sandbox cannot return (§42); and it
+defaults `ADAPT_ENV=development`, which cannot mint a key (§41). With the first
+line patched in a scratch copy, the server starts and the health poll returns 503
+until the 45-second timeout. Until those land, use the seven steps above.
+
+## The demo, in one command
+
+```bash
+.venv/bin/adapt sandbox demo   # abstain -> needs -> serve -> replay, every number from a response
+```
+
+It re-runs the loop with timestamps against the seeded tenant and prints an
+abstention rather than hiding one — if the engine declines, the transcript says so
+and names what it needs (`needs: {"trials": 7}` is a real line from it). The
+learners are **synthetic and labelled as such**: a guesser (right about one time in
+five), a steady learner, and an over-confident one. The whole run takes under a
+second on the seeded tenant.
+
+The SDKs live one level up, in `sdk/` (`sdk/README.md`): generated from this app's
+OpenAPI document, thin by design, with a `curl` example next to them. Against the
+sandbox above, from the repository root:
+
+```bash
+python3 -m venv /tmp/sdkvenv && /tmp/sdkvenv/bin/pip install -q ./sdk/python
+/tmp/sdkvenv/bin/python - <<'SNIP'
+import json
+from adapt_sdk import Client
+
+sandbox = json.load(open("engine/.adapt-sandbox.json"))
+client = Client("http://127.0.0.1:8000", sandbox["connection_key"])
+d = client.decide({"learner_id": "learn-sandbox-steady", "skill": "skill.fractions"})
+print(d["action"], d.get("reason"), d["claim_ids"])
+SNIP
+# next_item_difficulty None ['clm_0002', 'clm_0004']
+```
+
+The sandbox writes two credentials and they are not interchangeable: `key` is the
+tenant credential the console reads admin routes with, `connection_key` belongs to
+a connection and is what `observe` and `decide` accept — the split is the point
+(`DECISIONS.md` §8).
+
+Provision a tenant and get its first key (owner credential):
+
+```bash
+export ADAPT_MIGRATION_DATABASE_URL='postgresql://adapt_owner:@/postgres?host=/tmp/adapt_pg_dev'
+.venv/bin/python scripts/provision_tenant.py --slug acme --name "Acme College"
+# prints tenant_id and one API key; the key is stored only as a digest
+curl -s -H "Authorization: Bearer <key>" localhost:8000/v1/whoami | jq
+```
+
+### When it goes wrong, it is one of these five
 
 | Symptom | Cause |
 |---|---|
 | `does not appear to be a Python project: neither 'setup.py' nor 'pyproject.toml' found` | you are not in `engine/`. `cd ~/Adapt/engine` with the absolute path |
 | `No module named 'adapt_engine'` | the install half-finished, or you are in the wrong directory. Reinstall from `engine/` |
-| `error: ADAPT_BOOTSTRAP_DATABASE_URL is required` | an older script version; the current one also accepts `ADAPT_TEST_DATABASE_URL` |
-| uvicorn imports from a `python3.14` path, or `ModuleNotFoundError` under `.venv` | a stale `.venv` from an earlier attempt. `rm -rf .venv` and recreate it, then check `.venv/bin/python --version` |
+| `error: ADAPT_BOOTSTRAP_DATABASE_URL is required` | run step 3 as written, or export `ADAPT_TEST_DATABASE_URL` first — the script falls back to it |
+| uvicorn imports from a `python3.14` path, or `ModuleNotFoundError` under `.venv` | a stale `.venv` from an earlier attempt. `rm -rf .venv`, recreate, check `.venv/bin/python --version` |
+| `KeyFormatError: env must be one of ('live', 'test')` | `ADAPT_ENV` is `development` or `staging`. Use `test` for the sandbox (`KNOWN_GAPS.md` §41) |
 
-The bundled server hands out a **socket** URL (`...?host=/tmp/adapt_pg_dev`) with trust auth, so no
-password appears in it. If you point the variables at `localhost:5432` instead, you need your own
-server and its passwords.
-
-## The demo, in one command
-
-Once the schema is applied and the environment above is exported, the sandbox
-provisions itself and runs the loop with timestamps:
-
-```bash
-adapt sandbox seed    # tenant (deep), a connection, three synthetic learners
-adapt sandbox demo    # abstain -> needs -> serve -> replay, every number from a response
-adapt console         # http://127.0.0.1:8000/console — asks for the key, reads four endpoints
-```
-
-`seed` prints its API key once and writes `.adapt-sandbox.json` (mode 600) in the
-working directory. The learners are **synthetic and labelled as such**: a guesser
-(right about one time in five), a steady learner, and an over-confident one. The
-demo takes under three minutes on a clean checkout, and it prints an abstention
-rather than hiding one — if the engine declines, the transcript says so and names
-what it needs.
-
-The SDKs live one level up, in `sdk/` (`sdk/README.md`): generated from this
-app's OpenAPI document, thin by design, with a `curl` example next to them.
-
-Provision a tenant and get its first key (owner credential):
-
-```bash
-export ADAPT_MIGRATION_DATABASE_URL=postgresql://adapt_owner:...@localhost:5432/adapt
-.venv/bin/python scripts/provision_tenant.py --slug acme --name "Acme College"
-# prints tenant_id and one API key; the key is stored only as a digest
-curl -s -H "Authorization: Bearer <key>" localhost:8000/v1/whoami | jq
-```
+The bundled server hands out a **socket** URL (`...?host=/tmp/adapt_pg_dev`) with
+trust auth, so no password appears in it. If you point the variables at
+`localhost:5432` instead, you need your own server and its passwords.
 
 ## Where the invariants live
 

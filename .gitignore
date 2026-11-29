@@ -31,3 +31,10 @@ results.json
 
 # The sandbox CLI writes a tenant key here (mode 600), in the cwd.
 .adapt-sandbox.json
+
+# Archives are debris, not sources. Six v1 zips at the root were tracked and made up
+# 63 MB of a 116 MB clone (one of them generated images); nothing in the tree reads a
+# zip, and the SDKs and docs are generated from the tree, not from a snapshot of it.
+# History is not rewritten — the blobs stay reachable in old commits — so this only
+# stops the next one being added.
+*.zip
