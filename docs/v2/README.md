@@ -31,6 +31,9 @@ No PII. No fabricated data. If you cannot read these files, stop and say so rath
 | `METRICS.md` | abstention (both grains, reasons, denominator), served rate, coverage, reliability SLOs | draft |
 | `METERING.md` | measured cost basis, credit weights, 14 fairness rules, ledger, limits, SDK tooling | draft |
 | `PRIVACY.md` | processor position, data map, access control, retention, erasure, aggregation, refusals | draft |
+| `DPIA.md` | the assessment instrument: screening, risk register with code-referenced mitigations, per-deployment part, sign-off | template v1 |
+| `CONSENT_COGNITIVE.md` | consent for the `cognitive_support` profile: grant object, five states, withdrawal, text rules, the gate before M3.5 | normative |
+| `CONSOLE_STYLE.md` | palette as a contract: tokens, measured contrast, 60/30/10, type scale, four enforcement gates | normative |
 | `CLAIMS.md` | the evidence surface: claim records, endpoints, ingestion, licensing | draft |
 | `INTEGRATION.md` | the host contract: five integration paths, quickstart, errors, webhooks, conformance suite, demo | draft |
 | `UI.md` | console-first surfaces, blue/cream operator language, the Why panel, `cognitive_support` face | draft |
