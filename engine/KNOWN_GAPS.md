@@ -37,6 +37,7 @@ has never been reachable.
 | **Five metric series are `null`**: refusals, errors and the three axes have no store | increment 6 | a dashboard will show "unmeasured" where a buyer expects 0 | §28 |
 | **`abstention_polling` is calibrated on one fixture**: the baseline is a median, the threshold is 5× by contract | increment 6 | a tenant with uniformly high retries never alerts, and a real polling host in a quiet tenant is invisible | §28 |
 | **Consent is now mandatory for ingest (0019)**: an upgrading host that records no consent gets `403 not_entitled` | Phase 1 | a pilot upgrade that reads the changelog as additive stops ingesting | §33 |
+| **`transient_semantic` is a keyword map**, not a model, and audio is unimplemented | Phase 2 | a host reading "semantic extraction" expects meaning; it gets twelve fixed descriptors and a digest | §34 |
 
 ## 1a. Webhook delivery has a worker, and still has never left the process
 
@@ -759,3 +760,31 @@ Related and equally unexercised: there is **no consent screen**. The route
 records a decision the host's UI collected; nothing in this repository renders
 the notice, and `CONSENT_COGNITIVE.md` §text-rules is a requirement on that UI,
 not a check the engine performs.
+
+## 34. `transient_semantic` is a keyword map, and audio has no adapter
+
+The adapter's *guarantees* are real and tested: raw text never reaches the
+database, the digest is `sha256(text)`, descriptors are a closed set, and the
+purpose needs `semantic_extract` consent. Its *capability* is smaller than the
+name suggests. Descriptors are derived by twelve substring rules ("hint",
+"give up", "another way", …); a sentence expressing confusion in different words
+yields no descriptor at all. There is no model call, no embedding, and no
+guidance for a host that expected one.
+
+Audio has no adapter at all. The blueprint listed "raw text/audio"; only text is
+implemented, because an audio path needs a transcription step whose output is
+neither deterministic nor ours to freeze, and inventing one without it would
+mean shipping a consent gate in front of a feature that does not exist.
+
+**What closes it:** a real extractor behind the same interface, with (a) a
+frozen-input replay test proving byte-identical descriptors, (b) an explicit
+`model_version` in the event so a changed extractor is visible in history, and
+(c) the same consent gate. Until then `extraction_source` is an honest label for
+a digest plus twelve determinable descriptors, and `INTEGRATION.md` §6A.1 says
+so rather than implying more.
+
+Related, and equally untested: the new columns and the modality index have not
+been through the 400k-event load test. The index is partial
+(`WHERE latency_ms IS NOT NULL`) and the lookback query is unchanged, so the
+expectation is "no change", which is exactly the kind of expectation that should
+be measured rather than asserted.

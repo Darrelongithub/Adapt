@@ -252,6 +252,34 @@ in camelCase and snake_case without echoing the value; raw free text/audio never
 reaches Postgres, audit logs or structured logs; `confidence_report` /
 `stop_or_break` never increment `learner_mastery.n`.
 
+### Phase 2 progress log
+
+**Done in this pass** (`make ci` green: 852 passed, ruff/format/mypy strict
+clean, contract guard, migration round-trip, SDKs current).
+
+* `0020_universal_events.py` — eight nullable/defaulted columns on
+  `learning_events` with closed-set CHECKs, a bounded `access_context`, ≤8
+  descriptors, and a partial index for the per-modality baseline. Schema-only.
+* `observe/firewall.py` — the 48 v1 forbidden keys, normaliser, bounded
+  `access_context`, closed descriptors; violations name the key and never the
+  value.
+* `adapters/` — `base`, `structured`, `sequence`, `assistive`, `probe`,
+  `transient_semantic`, one pure registry with `structured.v1` as the default.
+* `observe/schema.py` + `service.py` — the new fields parsed and stored;
+  `Event.scored` keeps five of the seven types out of `learner_mastery`;
+  `semantic_extract` is checked as a separate purpose before quota.
+* `observe/flags.py` — per-modality latency baselines (16-event lookback, ≥3
+  samples, `min(300, max(100, median/2))`), modality switch as `device_change`.
+* `POST /v1/observe/adapt` — same envelope, per-event or top-level `adapter_id`,
+  same ingest underneath; `ObserveAdaptBatchIn` in OpenAPI; SDK regenerated.
+* Tests: `test_firewall.py` (17), `test_universal_events.py` (14) including a
+  database search and a stdout search for the raw sentence.
+* Docs: `AGENT_M1` §2 addendum, `INTEGRATION` §6A/§6A.1, `DECISIONS` §27,
+  `KNOWN_GAPS` §34 (keyword map, no audio), `make ci` count.
+
+**Residuals:** the extractor is deterministic keyword matching, not a model;
+audio has no adapter; the new columns/index have not been load-tested.
+
 ---
 
 ## Phase 3 — Layer 2a: cross-domain model, probes, detectors, hypotheses & spacing

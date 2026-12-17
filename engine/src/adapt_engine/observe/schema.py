@@ -26,6 +26,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field
 
 from adapt_engine.db.schema import LearnerIdInvalid, validate_learner_id
+from adapt_engine.observe import firewall
 
 #: Required on every event (AGENT_M1 §2).
 REQUIRED_FIELDS: frozenset[str] = frozenset({"learner_id", "skill", "item_id", "correct", "ts"})
@@ -48,6 +49,16 @@ OPTIONAL_FIELDS: frozenset[str] = frozenset(
         # host that never sends it keeps working, and absent means "not
         # reported", never "visible".
         "tab_hidden",
+        # Layer 1 (0020): every one of these is optional and defaulted, so the
+        # M1 payload keeps working byte for byte.
+        "event_type",
+        "input_modality",
+        "access_context",
+        "outcome_kind",
+        "outcome_value",
+        "descriptors",
+        "extraction_source",
+        "adapter_id",
     }
 )
 
@@ -68,6 +79,42 @@ EARLIEST = timedelta(days=400)
 
 #: free text the learner typed is hashed, never stored (see observe/service.py).
 MAX_RESPONSE_LENGTH = 4096
+
+#: The closed event-type vocabulary (Layer 1). `attempt` is the M1 default.
+EVENT_TYPES: tuple[str, ...] = (
+    "attempt",
+    "decision",
+    "revision",
+    "strategy_switch",
+    "hint_or_prompt",
+    "confidence_report",
+    "stop_or_break",
+)
+
+#: The two that are trials. Everything else is behaviour, context or a report.
+SCORED_EVENT_TYPES: frozenset[str] = frozenset({"attempt", "revision"})
+
+#: How the learner produced the response. Scoped per modality rather than
+#: globally, because 300 ms means different things to a switch and to a keyboard.
+MODALITIES: tuple[str, ...] = (
+    "touch",
+    "keyboard",
+    "mouse",
+    "audio",
+    "symbol",
+    "switch",
+    "partner_assisted",
+)
+
+#: How the outcome is known: the host scored it, reported it, or it is unscored.
+OUTCOME_KINDS: tuple[str, ...] = ("correct", "partial", "incorrect", "unscored", "reported")
+
+#: Where the structured fields came from. `transient_semantic` means raw text or
+#: audio was converted in memory and never reached storage (see adapters/).
+EXTRACTION_SOURCES: tuple[str, ...] = ("deterministic", "transient_semantic")
+
+#: How much raw text the transient adapter may accept before it is refused.
+MAX_TRANSIENT_TEXT = 4096
 
 
 class EventInvalid(ValueError):
@@ -102,6 +149,26 @@ class Event:
     response_digest: bytes | None = None
     response_length: int | None = None
     flags: tuple[str, ...] = field(default_factory=tuple)
+    # --- Layer 1 (0020) ---------------------------------------------------
+    event_type: str = "attempt"
+    input_modality: str | None = None
+    access_context: dict[str, str] | None = None
+    outcome_kind: str | None = None
+    outcome_value: float | None = None
+    descriptors: tuple[str, ...] = field(default_factory=tuple)
+    extraction_source: str | None = None
+    adapter_id: str | None = None
+
+    @property
+    def scored(self) -> bool:
+        """Whether this event may move a mastery estimate.
+
+        A `confidence_report` is evidence about the learner's judgement, a
+        `stop_or_break` is a session fact, and a `strategy_switch` is a
+        behaviour — none of them is a trial. They are stored (the layer-2 model
+        needs them) and kept out of `learner_mastery (n, k)`.
+        """
+        return self.event_type in SCORED_EVENT_TYPES
 
     @property
     def dedupe_key(self) -> tuple[str, str, int] | None:
@@ -196,6 +263,45 @@ def parse_event(raw: object, *, index: int, now: datetime) -> Event:
     response = _optional_str(raw, "response", index, hi=MAX_RESPONSE_LENGTH)
     digest = hashlib.sha256(response.encode("utf-8")).digest() if response is not None else None
 
+    event_type = _optional_str(raw, "event_type", index, hi=32) or "attempt"
+    if event_type not in EVENT_TYPES:
+        raise EventInvalid(index, "event_type", "must be one of: " + ", ".join(EVENT_TYPES))
+
+    input_modality = _optional_str(raw, "input_modality", index, hi=32)
+    if input_modality is not None and input_modality not in MODALITIES:
+        raise EventInvalid(index, "input_modality", "must be one of: " + ", ".join(MODALITIES))
+
+    context = raw.get("access_context")
+    context_violation = firewall.check_access_context(context)
+    if context_violation is not None:
+        raise EventInvalid(index, context_violation.key, context_violation.reason)
+
+    descriptor_violation = firewall.check_descriptors(raw.get("descriptors"))
+    if descriptor_violation is not None:
+        raise EventInvalid(index, descriptor_violation.key, descriptor_violation.reason)
+
+    outcome_kind = _optional_str(raw, "outcome_kind", index, hi=32)
+    if outcome_kind is not None and outcome_kind not in OUTCOME_KINDS:
+        raise EventInvalid(index, "outcome_kind", "must be one of: " + ", ".join(OUTCOME_KINDS))
+    outcome_value = raw.get("outcome_value")
+    if outcome_value is not None:
+        if not isinstance(outcome_value, int | float) or isinstance(outcome_value, bool):
+            raise EventInvalid(index, "outcome_value", "must be a number")
+        if not 0.0 <= float(outcome_value) <= 1.0:
+            raise EventInvalid(index, "outcome_value", "must be between 0 and 1")
+        if outcome_kind is None:
+            raise EventInvalid(index, "outcome_value", "requires outcome_kind")
+
+    extraction_source = _optional_str(raw, "extraction_source", index, hi=32)
+    if extraction_source is not None and extraction_source not in EXTRACTION_SOURCES:
+        raise EventInvalid(
+            index,
+            "extraction_source",
+            "must be one of: " + ", ".join(EXTRACTION_SOURCES),
+        )
+
+    adapter_id = _optional_str(raw, "adapter_id", index, hi=64)
+
     return Event(
         learner_id=learner_id,
         skill=skill,
@@ -214,6 +320,14 @@ def parse_event(raw: object, *, index: int, now: datetime) -> Event:
         tab_hidden=bool(raw.get("tab_hidden", False)),
         response_digest=digest,
         response_length=len(response) if response is not None else None,
+        event_type=event_type,
+        input_modality=input_modality,
+        access_context=None if context is None else {str(k): str(v) for k, v in context.items()},
+        outcome_kind=outcome_kind,
+        outcome_value=None if outcome_value is None else float(outcome_value),
+        descriptors=tuple(str(entry) for entry in (raw.get("descriptors") or ())),
+        extraction_source=extraction_source,
+        adapter_id=adapter_id,
     )
 
 
@@ -281,6 +395,20 @@ class ObserveEventIn(BaseModel):
             ),
         ),
     ] = None
+    event_type: Annotated[
+        EventTypeIn,
+        Field(default="attempt", description="Two of the seven are scored trials."),
+    ] = "attempt"
+    input_modality: Annotated[str | None, Field(default=None, max_length=32)] = None
+    access_context: Annotated[
+        dict[str, str] | None,
+        Field(default=None, description="Bounded: at most 5 named keys (firewall)."),
+    ] = None
+    outcome_kind: Annotated[str | None, Field(default=None, max_length=32)] = None
+    outcome_value: Annotated[float | None, Field(default=None, ge=0, le=1)] = None
+    descriptors: Annotated[list[str] | None, Field(default=None, max_length=8)] = None
+    extraction_source: Annotated[str | None, Field(default=None, max_length=32)] = None
+    adapter_id: Annotated[str | None, Field(default=None, max_length=64)] = None
 
 
 class ObserveBatchIn(BaseModel):
@@ -294,6 +422,25 @@ class ObserveBatchIn(BaseModel):
 
 
 class ObserveAdaptIn(ObserveEventIn):
-    """Reserved for `POST /v1/observe/adapt` (Phase 2). Not served yet."""
+    """One event sent through `POST /v1/observe/adapt` (documentation only).
 
-    adapter_id: Annotated[str, Field(max_length=64)]
+    `response_text` is accepted here and **never stored**: the transient adapter
+    replaces it with a SHA-256 digest and a length before the event is built.
+    """
+
+    response_text: Annotated[
+        str | None,
+        Field(
+            default=None,
+            max_length=MAX_TRANSIENT_TEXT,
+            description="Transient: converted to a digest in memory, never persisted.",
+        ),
+    ] = None
+
+
+class ObserveAdaptBatchIn(BaseModel):
+    """The `POST /v1/observe/adapt` envelope."""
+
+    events: Annotated[list[ObserveAdaptIn], Field(min_length=1, max_length=MAX_EVENTS)]
+    connection: Annotated[str | None, Field(default=None)] = None
+    adapter_id: Annotated[str | None, Field(default=None, max_length=64)] = None

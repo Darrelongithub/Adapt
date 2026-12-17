@@ -1777,3 +1777,67 @@ quotas would bury their subject. That helper is switched off by
 `@pytest.mark.consent_gate`, and `tests/test_consent.py` runs under it: the 403,
 the raw SQL insert that the policy refuses, withdrawal, erasure, expiry and the
 cross-tenant read are all tested against the real gate.
+
+## 27. Behaviour is stored, but only two event types are trials (0020)
+
+Layer 1 widens what an event can be. The risk that widening brings is that
+"store more" turns into "score more", and a learner's confidence report becomes
+a wrong answer in a mastery estimate. Four decisions keep that from happening.
+
+### 27.1 The event type is closed, and scored means two of seven
+
+`event_type` is one of seven; `SCORED_EVENT_TYPES` is `attempt` and `revision`.
+The mastery fold filters on `Event.scored`, so a `confidence_report`,
+`strategy_switch`, `stop_or_break`, `hint_or_prompt` or `decision` is stored and
+**cannot** move `learner_mastery (n, k)`. The filter is in the fold rather than
+in each route: a second ingest path cannot forget it.
+
+### 27.2 The firewall refuses by name and never echoes the value
+
+`observe/schema.py` is a positive allowlist and names unknown keys. The firewall
+adds the 48 v1 surveillance-shaped stems, matched on a normalised key
+(`keyDownCount` → `keydowncount`), so camelCase and snake_case hit the same wall.
+A `Violation` carries the key and a reason that names the *location*; the value
+is never copied into an error, a log line or a test assertion. `access_context`
+is bounded twice: five named keys, and each value from a closed set — because a
+free-form "context" object is where a `gaze` field would live.
+
+### 27.3 Adapters are pure, registered, and normalise rather than interpret
+
+Five adapters, one registry, one default (`structured.v1`, the M1 shape, so the
+route can be ignored). Each is a frozen dataclass with no clock and no
+connection; `adapt()` either returns an `Event` or raises `EventInvalid`. The
+route's job is the envelope, the idempotency key and the 403s — the same
+`service.ingest` runs underneath, so quota, dedupe, flags and consent are
+identical whichever adapter was named.
+
+### 27.4 `transient_semantic` keeps a digest and forgets the sentence
+
+The one adapter that handles free text converts it **before** an event exists:
+`sha256(text)`, its length, and descriptors drawn from a twelve-item closed set.
+No model is called. The descriptors come from a small deterministic keyword map,
+because an adapter whose output varies per call cannot be replayed and a semantic
+extractor whose output is not a fact about the learner has no business in a
+frozen input. The raw string is not in the event, not on the `Adapted` result,
+and not in any error message; a test searches the stored row and captured stdout
+for the sentence.
+
+The purpose it serves is **separate consent** (`semantic_extract`), checked by
+the ingest service across the whole batch before quota is spent. Extracting
+meaning from what a learner wrote is a different act from scoring what they
+answered, and a single `observe` grant does not cover it.
+
+### 27.5 A latency baseline is within-user and within-modality
+
+`rapid_guess` used one number, 300 ms, for everyone. That made a switch user's
+ordinary answer a guess and a fast keyboard user's ordinary answer a guess. The
+rule now reads the learner's own median for the **same `input_modality`** over
+the bounded 16-event lookback, when at least three timed trials exist, and uses
+`min(300 ms, max(100 ms, median/2))`. The cap keeps a slow learner from being
+accused at one second; the floor keeps a 60 ms harness from defining the bar. A
+missing baseline falls back to the absolute rule, which is what keeps the M1
+behaviour exactly as it was for hosts that send no modality.
+
+A change of modality mid-session attaches `device_change` — severity `context` —
+and nothing else. It is not evidence of inattention, and ADR-001's premise is
+that support is context, not penalty.

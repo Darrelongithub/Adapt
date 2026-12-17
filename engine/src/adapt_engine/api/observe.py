@@ -29,6 +29,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy.engine import Connection
 
+from adapt_engine.adapters import ADAPTERS, adapt_event
+from adapt_engine.adapters.base import UnknownAdapter
 from adapt_engine.api.deps import get_clock, get_ingest_limiter
 from adapt_engine.auth.deps import (
     AuthContext,
@@ -54,6 +56,17 @@ router = APIRouter(prefix="/v1", tags=["observe"], responses=ERROR_RESPONSES)
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 
 #: OpenAPI's view of the body (documentation; `parse_event` enforces it).
+OBSERVE_ADAPT_REQUEST_BODY = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {"$ref": "#/components/schemas/ObserveAdaptBatchIn"},
+            }
+        },
+    }
+}
+
 OBSERVE_REQUEST_BODY = {
     "requestBody": {
         "required": True,
@@ -143,6 +156,49 @@ async def observe(
     )
 
 
+@router.post(
+    "/observe/adapt",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_scope("observe"))],
+    openapi_extra={**security_requirement("observe"), **OBSERVE_ADAPT_REQUEST_BODY},
+    response_model=None,
+)
+async def observe_adapt(
+    request: Request,
+    auth: Annotated[AuthContext, Depends(require_scope("observe"))],
+    conn: Annotated[Connection, Depends(ingest_connection)],
+    clock: Annotated[Clock, Depends(get_clock)],
+    limiter: Annotated[IngestLimiter, Depends(get_ingest_limiter)],
+    idempotency_key: Annotated[str | None, Header(alias=IDEMPOTENCY_HEADER)] = None,
+) -> JSONResponse:
+    """Accept a batch through a named input adapter (Layer 1).
+
+    The envelope is `POST /v1/observe`'s, plus an optional top-level
+    `adapter_id` and per-event adapter fields. The difference that matters is
+    `transient_semantic.v1`: it accepts `response_text`, converts it to a digest
+    and closed-vocabulary descriptors **in memory**, and requires the
+    `semantic_extract` consent that `observe/service.py` checks before any row is
+    written.
+    """
+    if idempotency_key is None or not 8 <= len(idempotency_key) <= 200:
+        raise _invalid(
+            "Idempotency-Key is required and must be 8-200 characters; "
+            "derive it from the logical operation so a retry reuses it",
+            field="Idempotency-Key",
+        )
+    raw = await request.body()
+    return await run_in_threadpool(
+        _ingest,
+        raw,
+        idempotency_key=idempotency_key,
+        auth=auth,
+        conn=conn,
+        clock=clock,
+        limiter=limiter,
+        adapter_id=True,
+    )
+
+
 def _ingest(
     raw: bytes,
     *,
@@ -151,6 +207,7 @@ def _ingest(
     conn: Connection,
     clock: Clock,
     limiter: IngestLimiter,
+    adapter_id: bool = False,
 ) -> JSONResponse:
     """The blocking half: limit, parse, validate, store. Runs in the threadpool."""
     if len(raw) > MAX_BODY_BYTES:
@@ -165,13 +222,33 @@ def _ingest(
     except ValueError as exc:
         raise _invalid("the request body is not valid JSON", field="body") from exc
 
-    events_raw, declared_connection = _split_batch(document)
+    declared_adapter = document.get("adapter_id") if adapter_id else None
+    if adapter_id and declared_adapter is not None and not isinstance(declared_adapter, str):
+        raise _invalid("adapter_id must be a string", field="adapter_id")
+    events_raw, declared_connection = _split_batch(document, allow_adapter=adapter_id)
     now = clock.now().astimezone(UTC)
 
     events = []
     for index, raw_event in enumerate(events_raw):
         try:
-            events.append(parse_event(raw_event, index=index, now=now))
+            if adapter_id:
+                if not isinstance(raw_event, dict):
+                    raise EventInvalid(index, "event", "must be an object")
+                adapted = adapt_event(
+                    raw_event,
+                    index=index,
+                    now=now,
+                    adapter_id=declared_adapter,
+                )
+                events.append(adapted.event)
+            else:
+                events.append(parse_event(raw_event, index=index, now=now))
+        except UnknownAdapter as exc:
+            raise _invalid(
+                f"unknown adapter {exc.adapter_id!r}; choose one of: "
+                + ", ".join(sorted(ADAPTERS)),
+                field=f"events[{index}].adapter_id",
+            ) from exc
         except EventInvalid as exc:
             raise _invalid(
                 f"event {exc.index}: {exc.field_name}: {exc.detail}",
@@ -202,12 +279,12 @@ def _ingest(
         raise _refuse(
             "not_entitled",
             (
-                f"learner {first} has not granted observe consent "
+                f"learner {first} has not granted {exc.scope} consent "
                 f"(state: {learners[first]}); nothing was stored and no quota was "
                 "spent. Record consent with POST /v1/learners/{{learner_id}}/consent."
             ),
             403,
-            details={"consent": "observe", "learners": learners},
+            details={"consent": exc.scope, "learners": learners},
         ) from exc
     except service.IdempotencyConflict as exc:
         raise _refuse(
@@ -264,11 +341,12 @@ def _spend_rate_limit(limiter: IngestLimiter, connection_id: uuid.UUID) -> None:
     )
 
 
-def _split_batch(document: Any) -> tuple[list[Any], str | None]:
+def _split_batch(document: Any, *, allow_adapter: bool = False) -> tuple[list[Any], str | None]:
     """Check the envelope, the size, and the connection claim."""
     if not isinstance(document, dict):
         raise _invalid("the request body must be an object with an 'events' array", field="body")
-    unknown = sorted(set(document) - {"events", "connection"})
+    allowed = {"events", "connection", "adapter_id"} if allow_adapter else {"events", "connection"}
+    unknown = sorted(set(document) - allowed)
     if unknown:
         raise _invalid("unknown field(s): " + ", ".join(unknown), field=unknown[0])
     if "events" not in document:

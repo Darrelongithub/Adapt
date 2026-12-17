@@ -57,6 +57,7 @@ NAMES = {
     "get_consent": "get_consent",
     "record_consent": "record_consent",
     "withdraw_consent": "withdraw_consent",
+    "observe_adapt_v1_observe_adapt_post": "observe_adapt",
     "erase_learner": "erase_learner",
 }
 
@@ -108,6 +109,23 @@ BODIES = {
     "withdraw_consent": {
         "fields": [("scope", "str")],
         "example": {"scope": "observe"},
+    },
+    "observe_adapt": {
+        "fields": [("events", "list[dict[str, Any]]"), ("adapter_id", "str | None")],
+        "example": {
+            "adapter_id": "transient_semantic.v1",
+            "events": [
+                {
+                    "learner_id": "learn-0001",
+                    "skill": "skill.fractions",
+                    "item_id": "item-014",
+                    "correct": False,
+                    "ts": "2026-11-18T12:00:00Z",
+                    "event_type": "confidence_report",
+                    "response_text": "not sure, can I have a hint",
+                }
+            ],
+        },
     },
 }
 

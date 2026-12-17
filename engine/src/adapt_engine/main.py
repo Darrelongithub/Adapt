@@ -50,7 +50,7 @@ from adapt_engine.errors import (
 )
 from adapt_engine.logging import LoggingMiddleware, configure_logging
 from adapt_engine.observe.limits import IngestLimiter
-from adapt_engine.observe.schema import ObserveBatchIn
+from adapt_engine.observe.schema import ObserveAdaptBatchIn, ObserveBatchIn
 from adapt_engine.webhooks import dispatch as webhooks
 from adapt_engine.webhooks.transport import UrllibTransport
 
@@ -262,7 +262,7 @@ def _register_request_models(components: dict[str, Any]) -> None:
     ``tests/test_openapi_bodies.py`` fails if that stops being true.
     """
     schemas = components.setdefault("schemas", {})
-    for model in (ObserveBatchIn, DecideRequestIn):
+    for model in (ObserveBatchIn, ObserveAdaptBatchIn, DecideRequestIn):
         document = model.model_json_schema(ref_template="#/components/schemas/{model}")
         for name, definition in document.pop("$defs", {}).items():
             schemas.setdefault(name, definition)

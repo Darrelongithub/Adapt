@@ -282,6 +282,7 @@ hold the key at all:
 | `GET /v1/mastery?learner_id=` | host-facing | `read_model` | every construct with evidence for that learner |
 | `GET /v1/mastery/{skill}?learner_id=` | host-facing | `read_model` | one construct; may answer `200` with `insufficient_evidence` |
 | `GET /v1/credits/balance` | host-facing | `observe` | `granted = available + held + consumed + forfeited` |
+| `POST /v1/observe/adapt` | host-facing | `observe` | the same batch envelope through a named adapter (§6A.1) |
 | `GET /v1/learners/{learner_id}/consent` | host-facing | `read_model` | every scope, including the ones never offered; expiry applied on read |
 | `POST /v1/learners/{learner_id}/consent` | host-facing | `admin` | one legal transition (`granted` \| `declined`) with the notice version it was given under |
 | `POST /v1/learners/{learner_id}/consent/withdraw` | host-facing | `admin` | one tap; records the withdrawal, deletes that learner's events and estimates, keeps the plan |
@@ -298,6 +299,25 @@ hold the key at all:
 | `DELETE /v1/admin/connections/{id}` | **control-plane** | `admin` | revoke, terminal; idempotent; un-revoking is `409 conflict` |
 | `GET /v1/admin/connections/{id}/deliveries` | **control-plane** | `admin` | the delivery log — attempts, status, no bodies |
 | `GET /console` | **console** | none | a static page, not part of the API contract: it asks for an admin key and reads four endpoints with it. No server-side data access, so no key on the server |
+
+### 6A.1 Input adapters — five ways in, one event shape
+
+`POST /v1/observe/adapt` takes `POST /v1/observe`'s envelope plus an optional top-level `adapter_id` (or
+one per event). The adapter only normalises; everything downstream — validation, flags, quota,
+idempotency, consent — is the same code.
+
+| `adapter_id` | For | What it insists on |
+|---|---|---|
+| `structured.v1` | pointer or keyboard answers (the M1 shape) | `input_modality` must be touch, keyboard or mouse |
+| `sequence.v1` | sessions with an order | `session_id` and `seq`, because that pair is the dedupe key |
+| `assistive.v1` | switch, symbol board, partner-operated device | sets `assisted` from the modality rather than trusting it |
+| `probe.v1` | confidence reports, strategy switches, stops | marks them `unscored`; they never move mastery |
+| `transient_semantic.v1` | a sentence the learner typed | accepts `response_text`, keeps `sha256` + length only, requires `semantic_extract` consent |
+
+`response_text` exists in the request model and in no table. The adapter replaces it before the event
+is built, and a test searches the stored row for the sentence. The descriptors it derives are a closed
+vocabulary of twelve; anything else is a `422` naming the field, and a forbidden key is refused by name
+with the value never echoed.
 
 **Consent is a gate, on the storage path.** Since migration `0019`, `learning_events` carries a
 restrictive row-level policy: an insert is refused unless an active, granted `observe` row exists for

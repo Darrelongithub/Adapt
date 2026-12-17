@@ -55,6 +55,7 @@ EXPECTED_METHODS = [
     "mastery",
     "mastery_for",
     "observe",
+    "observe_adapt",
     "record_consent",
     "replay",
     "whoami",

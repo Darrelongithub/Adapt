@@ -227,6 +227,17 @@ export class Client {
     });
   }
 
+  /** Observe Adapt */
+  async observeAdapt(
+    body: Json,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/observe/adapt`, {
+      body,
+      ...options,
+    });
+  }
+
   /** Whoami */
   async whoami(
     options: Omit<RequestOptions, "body" | "params"> = {},

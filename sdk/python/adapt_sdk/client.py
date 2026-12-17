@@ -278,6 +278,23 @@ class Client:
             idempotency_key=idempotency_key,
         )
 
+    def observe_adapt(
+        self,
+        body: dict[str, Any],
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Observe Adapt
+
+        Body (INTEGRATION §6A; the OpenAPI document declares no requestBody):
+        {"adapter_id": "transient_semantic.v1", "events": [{"learner_id": "learn-0001", "skill": "skill.fractions", "item_id": "item-014", "correct": false, "ts": "2026-11-18T12:00:00Z", "event_type": "confidence_report", "response_text": "not sure, can I have a hint"}]}
+        """
+        return self.request(
+            "POST",
+            "/v1/observe/adapt",
+            body=body,
+            idempotency_key=idempotency_key,
+        )
+
     def whoami(
         self,
     ) -> Any:

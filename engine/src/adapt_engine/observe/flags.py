@@ -27,8 +27,8 @@ scanning a learner's lifetime at ingest would make ingest cost grow with tenure.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -78,6 +78,20 @@ UNINFORMATIVE_FLAGS: tuple[str, ...] = tuple(
 #: How much history the flag rules may read, per learner.
 LOOKBACK_EVENTS = 16
 
+#: How many timed trials in one modality make a personal baseline. Fewer than
+#: this and the absolute threshold is used, because two samples are a mood.
+MIN_BASELINE_EVENTS = 3
+
+#: A latency below this fraction of the learner's own median in the same
+#: modality is fast *for them*. Switch and screen-reader users have baselines
+#: where 300 ms is an ordinary answer, so the absolute rule alone would flag
+#: them for answering normally.
+RELATIVE_RAPID_FRACTION = 0.5
+
+#: And never below this: a personal baseline of 60 ms would otherwise make 40 ms
+#: the bar, which is measuring the harness rather than the learner.
+RAPID_FLOOR_MS = 100
+
 #: How far back `repeated_item` looks. A month is long enough to catch a
 #: repeated item inside a course unit and short enough to stay cheap.
 REPEAT_WINDOW = timedelta(days=30)
@@ -90,6 +104,10 @@ class History:
     last_correct: bool | None = None
     last_skill: str | None = None
     last_device: str | None = None
+    last_modality: str | None = None
+    #: Median latency per `input_modality` over the bounded lookback, when there
+    #: are at least `MIN_BASELINE_EVENTS` timed trials in that modality.
+    latency_baselines: Mapping[str | None, float] = field(default_factory=dict)
     #: Trailing run of identical *response digests*, most recent last.
     run_length: int = 0
     run_digest: bytes | None = None
@@ -130,11 +148,12 @@ def load_history(
     tail = conn.execute(
         text(
             """
-            SELECT e.learner_id, e.skill, e.response_digest, e.device, e.ts, e.id
+            SELECT e.learner_id, e.skill, e.response_digest, e.device,
+                   e.input_modality, e.latency_ms, e.ts, e.id
               FROM unnest(CAST(:learners AS text[])) AS l(learner_id)
               CROSS JOIN LATERAL (
-                    SELECT learner_id, skill, response_digest, device, ts, id,
-                           created_at, seq
+                    SELECT learner_id, skill, response_digest, device,
+                           input_modality, latency_ms, ts, id, created_at, seq
                       FROM learning_events
                      WHERE learner_id = l.learner_id
                      ORDER BY ts DESC, created_at DESC, seq DESC NULLS LAST, id DESC
@@ -167,8 +186,10 @@ def load_history(
         history[learner_id] = History(
             last_skill=last.skill,
             last_device=last.device,
+            last_modality=last.input_modality,
             run_length=run_length,
             run_digest=run_digest,
+            latency_baselines=_baselines(rows),
         )
 
     wanted = sorted(set(items))
@@ -192,11 +213,55 @@ def load_history(
         history[learner_id] = History(
             last_skill=base.last_skill,
             last_device=base.last_device,
+            last_modality=base.last_modality,
             run_length=base.run_length,
             run_digest=base.run_digest,
+            latency_baselines=base.latency_baselines,
             seen_items=frozenset(found),
         )
     return history
+
+
+def _baselines(rows: Sequence[Any]) -> dict[str | None, float]:
+    """Median latency per modality, within this learner only.
+
+    Scoped within-user *and* within-modality on purpose: pooling across learners
+    makes a slow population the reference for a fast one, and pooling across
+    modalities makes a keyboard the reference for a switch.
+    """
+    samples: dict[str | None, list[float]] = {}
+    for row in rows:
+        if row.latency_ms is None:
+            continue
+        samples.setdefault(row.input_modality, []).append(float(row.latency_ms))
+    medians: dict[str | None, float] = {}
+    for modality, values in samples.items():
+        if len(values) < MIN_BASELINE_EVENTS:
+            continue
+        ordered = sorted(values)
+        middle = len(ordered) // 2
+        median = (
+            ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+        )
+        medians[modality] = median
+    return medians
+
+
+def _rapid_threshold(event: Event, previous: History) -> float:
+    """The threshold below which a *wrong* answer on this event is a guess.
+
+    Bounded on both sides: never above the absolute 300 ms (a learner who takes
+    four seconds on everything is not accused of guessing at one), never below
+    100 ms (a 60 ms baseline would make the bar a property of the harness). With
+    no baseline for this modality, the absolute rule stands.
+    """
+    median = previous.latency_baselines.get(event.input_modality)
+    if median is None:
+        return float(RAPID_GUESS_MS)
+    return min(
+        float(RAPID_GUESS_MS),
+        max(float(RAPID_FLOOR_MS), median * RELATIVE_RAPID_FRACTION),
+    )
 
 
 def _is_trivial(difficulty_band: str | None) -> bool:
@@ -231,7 +296,7 @@ def apply_flags(events: Sequence[Event], history: dict[str, History]) -> list[tu
         # turned into a data-quality abstention.
         if (
             event.latency_ms is not None
-            and event.latency_ms < RAPID_GUESS_MS
+            and event.latency_ms < _rapid_threshold(event, previous)
             and not event.correct
             and not _is_trivial(event.difficulty_band)
         ):
@@ -250,6 +315,15 @@ def apply_flags(events: Sequence[Event], history: dict[str, History]) -> list[tu
             and event.device is not None
             and event.device != previous.last_device
         ):
+            flags.append("device_change")
+
+        # A change of input modality is context, never a penalty: an assistive
+        # user switching to a switch mid-session is not producing worse data.
+        if (
+            previous.last_modality is not None
+            and event.input_modality is not None
+            and event.input_modality != previous.last_modality
+        ) and "device_change" not in flags:
             flags.append("device_change")
 
         seen = seen_in_batch.setdefault(event.learner_id, set())
@@ -275,11 +349,16 @@ def apply_flags(events: Sequence[Event], history: dict[str, History]) -> list[tu
                 flags.append("straight_line")
 
         out.append(tuple(flags))
+        baselines = dict(previous.latency_baselines)
         state[event.learner_id] = History(
             last_skill=event.skill,
             last_device=event.device if event.device is not None else previous.last_device,
+            last_modality=(
+                event.input_modality if event.input_modality is not None else previous.last_modality
+            ),
             run_length=run_length,
             run_digest=digest,
+            latency_baselines=baselines,
             seen_items=previous.seen_items | frozenset({event.item_id}),
         )
     return out

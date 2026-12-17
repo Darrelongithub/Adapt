@@ -71,6 +71,16 @@ score its own recommendations, and L2/L3 become impossible; store it, count it, 
 events carrying it per connection). **Any key outside the allowlist is rejected**, not ignored, and the
 error names the key.
 
+*Layer 1 additions (migration `0020`, all optional and defaulted, so the payload above is unchanged):*
+`event_type` (`attempt` \| `decision` \| `revision` \| `strategy_switch` \| `hint_or_prompt` \|
+`confidence_report` \| `stop_or_break`; default `attempt`), `input_modality` (`touch` \| `keyboard` \|
+`mouse` \| `audio` \| `symbol` \| `switch` \| `partner_assisted`), `access_context` (bounded object: five
+named keys, validated by the firewall), `outcome_kind` / `outcome_value`, `descriptors` (≤8, closed
+vocabulary), `extraction_source` (`deterministic` \| `transient_semantic`), `adapter_id`. Only
+`attempt` and `revision` are **trials**; the other five are stored and kept out of mastery `(n, k)`.
+`POST /v1/observe/adapt` accepts the same envelope plus `response_text`, which is converted to a
+SHA-256 digest in memory and never stored (`semantic_extract` consent required).
+
 * Idempotency: `Idempotency-Key` header mandatory; `(tenant_id, idempotency_key)` unique. Event-level
   dedupe on `(learner_id, session_id, seq)` when `seq` is present.
 * Batch is all-or-nothing per request: partial accept creates silent data loss.
