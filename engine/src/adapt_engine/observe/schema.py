@@ -21,7 +21,9 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, Field
 
 from adapt_engine.db.schema import LearnerIdInvalid, validate_learner_id
 
@@ -42,6 +44,10 @@ OPTIONAL_FIELDS: frozenset[str] = frozenset(
         "difficulty_band",
         "decision_id",
         "seq",
+        # MEASUREMENT §4's sixth flag, reachable since 0018. Optional: an M1
+        # host that never sends it keeps working, and absent means "not
+        # reported", never "visible".
+        "tab_hidden",
     }
 )
 
@@ -92,6 +98,7 @@ class Event:
     assisted: bool = False
     difficulty_band: str | None = None
     decision_id: str | None = None
+    tab_hidden: bool = False
     response_digest: bytes | None = None
     response_length: int | None = None
     flags: tuple[str, ...] = field(default_factory=tuple)
@@ -173,7 +180,7 @@ def parse_event(raw: object, *, index: int, now: datetime) -> Event:
     if seq is not None and (not isinstance(seq, int) or isinstance(seq, bool) or seq < 0):
         raise EventInvalid(index, "seq", "must be a non-negative integer")
 
-    for name in ("hint_used", "assisted"):
+    for name in ("hint_used", "assisted", "tab_hidden"):
         value = raw.get(name)
         if value is not None and not isinstance(value, bool):
             raise EventInvalid(index, name, "must be true or false")
@@ -204,6 +211,7 @@ def parse_event(raw: object, *, index: int, now: datetime) -> Event:
         assisted=bool(raw.get("assisted", False)),
         difficulty_band=difficulty_band,
         decision_id=decision_id,
+        tab_hidden=bool(raw.get("tab_hidden", False)),
         response_digest=digest,
         response_length=len(response) if response is not None else None,
     )
@@ -223,3 +231,69 @@ def _parse_ts(value: str, index: int) -> datetime:
         # contract is UTC. Refusing is kinder than guessing.
         raise EventInvalid(index, "ts", "must carry a timezone offset (the contract is UTC)")
     return parsed.astimezone(UTC)
+
+
+# --- the documented request bodies ----------------------------------------
+#
+# Validation is the hand-written code above, not these models: the allowlist
+# names unknown keys, and a Pydantic document would answer with its own error
+# shape. These exist so OpenAPI can describe the body at all — a route that
+# reads `request.body()` has no requestBody otherwise, and an SDK generator
+# then has nothing to generate from. Every field here is a restatement of a
+# rule above, and `tests/test_openapi_bodies.py` keeps the two in step.
+
+EventTypeIn = Literal[
+    "attempt",
+    "decision",
+    "revision",
+    "strategy_switch",
+    "hint_or_prompt",
+    "confidence_report",
+    "stop_or_break",
+]
+
+
+class ObserveEventIn(BaseModel):
+    """One event in a batch (documentation; `parse_event` enforces it)."""
+
+    learner_id: Annotated[str, Field(min_length=8, max_length=64)]
+    skill: Annotated[str, Field(min_length=1, max_length=64)]
+    item_id: Annotated[str, Field(min_length=1, max_length=128)]
+    correct: bool
+    ts: Annotated[str, Field(description="ISO-8601 with a timezone offset (UTC)")]
+    response: Annotated[str | None, Field(default=None, max_length=MAX_RESPONSE_LENGTH)] = None
+    latency_ms: Annotated[int | None, Field(default=None, ge=0, le=86_400_000)] = None
+    session_id: Annotated[str | None, Field(default=None, max_length=64)] = None
+    device: Annotated[str | None, Field(default=None, max_length=64)] = None
+    input_mode: Annotated[str | None, Field(default=None, max_length=32)] = None
+    hint_used: bool = False
+    assisted: bool = False
+    difficulty_band: Annotated[str | None, Field(default=None, max_length=32)] = None
+    decision_id: Annotated[str | None, Field(default=None, max_length=64)] = None
+    seq: Annotated[int | None, Field(default=None, ge=0)] = None
+    tab_hidden: Annotated[
+        bool | None,
+        Field(
+            default=None,
+            description=(
+                "The host reports the document was not visible mid-trial. "
+                "Absent means not reported, never 'visible'."
+            ),
+        ),
+    ] = None
+
+
+class ObserveBatchIn(BaseModel):
+    """The `POST /v1/observe` envelope: up to 500 events, once."""
+
+    events: Annotated[list[ObserveEventIn], Field(min_length=1, max_length=MAX_EVENTS)]
+    connection: Annotated[
+        str | None,
+        Field(default=None, description="Optional; must match the calling key's connection"),
+    ] = None
+
+
+class ObserveAdaptIn(ObserveEventIn):
+    """Reserved for `POST /v1/observe/adapt` (Phase 2). Not served yet."""
+
+    adapter_id: Annotated[str, Field(max_length=64)]

@@ -53,6 +53,18 @@ router = APIRouter(prefix="/v1", tags=["observe"], responses=ERROR_RESPONSES)
 
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 
+#: OpenAPI's view of the body (documentation; `parse_event` enforces it).
+OBSERVE_REQUEST_BODY = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {"$ref": "#/components/schemas/ObserveBatchIn"},
+            }
+        },
+    }
+}
+
 
 def _refuse(
     code: str,
@@ -87,7 +99,7 @@ def _invalid(message: str, *, field: str | None = None) -> AdaptError:
     "/observe",
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_scope("observe"))],
-    openapi_extra=security_requirement("observe"),
+    openapi_extra={**security_requirement("observe"), **OBSERVE_REQUEST_BODY},
     response_model=None,
 )
 async def observe(

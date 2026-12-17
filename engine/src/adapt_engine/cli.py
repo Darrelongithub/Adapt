@@ -532,6 +532,124 @@ def cmd_console(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_worker_webhooks(args: argparse.Namespace) -> int:
+    """Drain the webhook outbox, out of process.
+
+    Delivery is attempted only when ``ADAPT_WEBHOOK_DELIVERY=enabled`` — the
+    same switch the API uses, so there is one answer to "may this deployment
+    make an outbound request". With it off the command says so and exits 0:
+    recorded-but-not-attempted is the documented M1 state, not an error.
+    """
+    from adapt_engine.crypto.keyring import Keyring
+    from adapt_engine.crypto.store import DataKeyStore
+    from adapt_engine.webhooks import worker
+    from adapt_engine.webhooks.transport import UrllibTransport
+
+    settings = _settings()
+    if settings.webhook_delivery != "enabled":
+        print(
+            "webhook delivery is disabled (ADAPT_WEBHOOK_DELIVERY is not 'enabled'): "
+            "deliveries are recorded and not attempted"
+        )
+        return 0
+
+    engine = _owner_engine()
+    only = [uuid.UUID(value) for value in args.tenant] if args.tenant else None
+    store = DataKeyStore(keyring=Keyring.from_settings(settings))
+    transport = UrllibTransport(allow_private=settings.webhook_allow_private)
+    try:
+        if args.once:
+            result = worker.drain_once(
+                engine=engine,
+                store=store,
+                transport=transport,
+                now=datetime.now(UTC),
+                limit=args.tenants_per_cycle,
+                only=only,
+            )
+            print(json.dumps(result.as_dict(), sort_keys=True))
+            return 0
+        print(
+            f"webhook worker: interval {args.interval}s, at most "
+            f"{args.tenants_per_cycle} tenant(s) per cycle"
+        )
+        worker.run_forever(
+            engine=engine,
+            store=store,
+            transport=transport,
+            interval_seconds=args.interval,
+            limit=args.tenants_per_cycle,
+            only=only,
+        )
+        return 0
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        engine.dispose()
+
+
+def cmd_worker_partitions(args: argparse.Namespace) -> int:
+    """Keep the learning_events partition window ahead of the clock.
+
+    ``ensure_event_partitions.py`` existed with no caller (KNOWN_GAPS §2d).
+    This is the caller: it extends the window, then *checks* — a row in the
+    default partition or fewer than ``--min-ahead`` months provisioned is an
+    alert, and the command exits non-zero so a supervisor restarts and a pager
+    fires rather than the condition sitting in a log nobody reads.
+    """
+    from scripts.ensure_event_partitions import (
+        default_partition_rows,
+        ensure_partitions,
+        months_ahead_available,
+    )
+
+    engine = _owner_engine()
+
+    def cycle() -> int:
+        created = ensure_partitions(engine, months=args.months)
+        rows = default_partition_rows(engine)
+        ahead = months_ahead_available(engine)
+        print(
+            json.dumps(
+                {
+                    "created": len(created),
+                    "default_partition_rows": rows,
+                    "months_ahead": ahead,
+                    "at": datetime.now(UTC).isoformat(),
+                },
+                sort_keys=True,
+            ),
+            flush=True,
+        )
+        if rows:
+            print(
+                "ALERT: events are landing in the default partition — the "
+                "provisioning window ran out and pruning no longer works",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
+        if ahead < args.min_ahead:
+            print(
+                f"ALERT: only {ahead} month(s) provisioned, want {args.min_ahead}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
+        return 0
+
+    try:
+        while True:
+            code = cycle()
+            if code != 0 or args.once:
+                return code
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        engine.dispose()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="adapt", description="Adapt engine sandbox tools")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -554,6 +672,29 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
     serve.set_defaults(func=cmd_console)
+
+    worker_parser = sub.add_parser("worker", help="long-running background jobs")
+    jobs = worker_parser.add_subparsers(dest="job", required=True)
+
+    webhooks = jobs.add_parser("webhooks", help="drain the webhook outbox")
+    webhooks.add_argument("--once", action="store_true", help="one cycle, then exit")
+    webhooks.add_argument("--interval", type=float, default=5.0)
+    webhooks.add_argument("--tenants-per-cycle", type=int, default=50)
+    webhooks.add_argument(
+        "--tenant",
+        action="append",
+        default=[],
+        metavar="UUID",
+        help="restrict this worker to one tenant (repeatable)",
+    )
+    webhooks.set_defaults(func=cmd_worker_webhooks)
+
+    partitions = jobs.add_parser("partitions", help="extend the event partition window")
+    partitions.add_argument("--once", action="store_true", help="one cycle, then exit")
+    partitions.add_argument("--interval", type=float, default=86_400.0)
+    partitions.add_argument("--months", type=int, default=3)
+    partitions.add_argument("--min-ahead", type=int, default=2)
+    partitions.set_defaults(func=cmd_worker_partitions)
 
     args = parser.parse_args(argv)
     return int(args.func(args))

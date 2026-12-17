@@ -1047,3 +1047,89 @@ def test_a_concurrent_batch_with_the_same_session_cannot_double_store(
     assert second.response["accepted"] == 0  # type: ignore[attr-defined]
     assert second.response["duplicates"] == 1  # type: ignore[attr-defined]
     assert _count(app_engine, tenant, "SELECT count(*) FROM learning_events") == 1
+
+
+def test_the_database_refuses_a_duplicate_identity_even_without_the_service(
+    app_engine: Engine, tenant: uuid.UUID, connection
+) -> None:
+    """0018: the invariant is a constraint, not a query in one code path.
+
+    The service pre-filters duplicates, so this test writes to
+    ``learning_events`` directly — the way a second writer, a backfill or a
+    concurrent replica would — and asserts the database itself skips the row.
+    """
+    connection_id = uuid.UUID(connection["connection"]["id"])
+    learner = f"learn-dedupe-{uuid.uuid4().hex[:6]}"
+    now = datetime.now(UTC)
+
+    first = event(learner_id=learner, item_id="i-db-1", session_id="s-db", seq=1, ts=now)
+
+    from adapt_engine.db.tenant import tenant_transaction
+    from adapt_engine.observe.schema import parse_event
+
+    with tenant_transaction(app_engine, tenant) as conn:
+        from adapt_engine.observe import service
+
+        stored = service.ingest(
+            conn,
+            tenant_id=tenant,
+            connection_id=connection_id,
+            idempotency_key=f"batch-{uuid.uuid4().hex}",
+            body_hash=b"db-dedupe",
+            events=[parse_event(first, index=0, now=now)],
+            now=now,
+        )
+        batch_id = stored.response["batch_id"]
+
+    insert = text(
+        """
+        INSERT INTO learning_events
+            (tenant_id, connection_id, batch_id, learner_id, skill, item_id,
+             correct, ts, seq, session_id)
+        VALUES (:tenant_id, :connection_id, :batch_id, :learner_id, 'skill.fractions',
+                :item_id, true, :ts, :seq, :session_id)
+        """
+    )
+    params = {
+        "tenant_id": tenant,
+        "connection_id": connection_id,
+        "batch_id": batch_id,
+        "learner_id": learner,
+        "item_id": "i-db-2",
+        "ts": now,
+        "seq": 1,
+        "session_id": "s-db",
+    }
+
+    with tenant_transaction(app_engine, tenant) as conn:
+        conn.execute(insert, params)
+        assert _count(app_engine, tenant, "SELECT count(*) FROM learning_events") == 1
+
+        # A different sequence is a different event, and is stored.
+        conn.execute(insert, {**params, "seq": 2, "item_id": "i-db-3"})
+    assert _count(app_engine, tenant, "SELECT count(*) FROM learning_events") == 2
+
+
+def test_tab_hidden_is_reported_and_stored_as_a_flag(client: TestClient, connection) -> None:
+    """The sixth flag is settable since 0018, and stays absent when unsaid."""
+    body = {
+        "events": [
+            event(item_id="i-hidden", session_id="s-hid", seq=1, tab_hidden=True),
+            event(item_id="i-visible", session_id="s-hid", seq=2),
+        ]
+    }
+    resp = client.post(
+        "/v1/observe",
+        json=body,
+        headers={
+            "Authorization": f"Bearer {connection['key']['full_key']}",
+            "Idempotency-Key": f"batch-{uuid.uuid4().hex}",
+        },
+    )
+    assert resp.status_code == 202, resp.text
+    flags = resp.json()["flags"]
+    assert flags["tab_hidden"] == 1, flags
+    # No `response` was sent, so both events are also `undeterminable` — a
+    # context flag, not an accusation. The count is the sum of flag instances.
+    assert flags["undeterminable"] == 2, flags
+    assert resp.json()["flagged_events"] == 3

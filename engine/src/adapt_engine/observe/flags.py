@@ -8,16 +8,17 @@ purpose, not to delete it or to invent a "clean" version.
 | Flag | Rule | Reachable at M1? |
 |---|---|---|
 | `rapid_guess` | `latency_ms < 300` | yes |
-| `straight_line` | 8+ identical outcomes in a row on one skill | yes |
+| `straight_line` | 8+ identical **response digests** in a row on one skill | yes |
 | `device_change` | device differs from that learner's previous event | yes |
 | `assisted` | the host says help was present | yes, as a passthrough |
 | `repeated_item` | the same learner has seen this item already | yes |
-| `tab_hidden` | document visibility was lost mid-trial | **no** — no field for it |
+| `tab_hidden` | the host reports the document was not visible mid-trial | yes, declared |
 
-`tab_hidden` is the honest gap: the flag exists in the vocabulary and in the
-column's CHECK, but no host input can set it, because the event allowlist has
-no visibility field. Adding one is a contract change, so it is reported rather
-than invented (KNOWN_GAPS §2b).
+`tab_hidden` became settable in 0018: the event allowlist carries an optional
+`tab_hidden: bool`, so the flag is recorded when a host reports it and is
+**absent** when the host says nothing. Absent is "not reported", never
+"visible" — the distinction is what stops a missing field from becoming an
+imputed clean trial (KNOWN_GAPS §2b).
 
 The lookback is bounded on purpose: the last 16 stored events per learner, not
 their whole history. A run of eight identical outcomes is a local pattern, and
@@ -59,10 +60,9 @@ SEVERITY: dict[str, str] = {
     "rapid_guess": "uninformative",
     "straight_line": "uninformative",
     # MEASUREMENT §4: "session marked reduced-validity" — a trial the learner
-    # may not have been looking at is uninformative, like a rapid guess. Nothing
-    # emits it today (KNOWN_GAPS §2b), so this classification changes no decision;
-    # it is here so that the day a visibility channel lands, the gate is already
-    # on the right side of the table.
+    # may not have been looking at is uninformative, like a rapid guess. Since
+    # 0018 a host can report it with `tab_hidden: true`, and it gates serving
+    # through the same 0.30 share as the other uninformative flags.
     "tab_hidden": "uninformative",
     "device_change": "context",
     "undeterminable": "context",
@@ -239,6 +239,11 @@ def apply_flags(events: Sequence[Event], history: dict[str, History]) -> list[tu
 
         if event.assisted:
             flags.append("assisted")
+
+        # A declared loss of visibility is uninformative, not an accusation:
+        # the trial is stored and the decision gate decides what to do with it.
+        if event.tab_hidden:
+            flags.append("tab_hidden")
 
         if (
             previous.last_device is not None

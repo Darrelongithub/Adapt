@@ -46,6 +46,21 @@ IDEMPOTENCY_HEADER = "Idempotency-Key"
 MAX_BODY_BYTES = 8 * 1024
 FIELDS = {"learner_id", "skill"}
 
+#: OpenAPI's view of the body. The route still parses the raw bytes — a replay
+#: has to hash exactly what arrived — so the schema is attached rather than
+#: inferred from a typed parameter.
+DECIDE_REQUEST_BODY = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {"$ref": "#/components/schemas/DecideRequestIn"},
+                "example": {"learner_id": "learn-synthetic-001", "skill": "skill.fractions"},
+            }
+        },
+    }
+}
+
 
 def _body_response(body: dict[str, Any], *, headers: dict[str, str]) -> Response:
     """Serialise a decision body canonically, so a replay is byte-identical.
@@ -87,7 +102,7 @@ def _unknown(learner_id: str) -> AdaptError:
     "/decide",
     status_code=status.HTTP_200_OK,
     dependencies=[Depends(require_scope("decide"))],
-    openapi_extra=security_requirement("decide"),
+    openapi_extra={**security_requirement("decide"), **DECIDE_REQUEST_BODY},
     response_model=None,
 )
 async def decide(

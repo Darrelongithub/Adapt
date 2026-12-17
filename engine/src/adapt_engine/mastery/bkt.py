@@ -28,7 +28,7 @@ distribution over the learner's success rate, with two adjustments:
 
 1. **Shrunk toward the cohort prior while evidence is thin**, with a weight that
    *decays* as trials accumulate: `w(n) = K² / (K + n)`, K = 12. At n=8, eight
-   correct answers report 0.67 instead of 0.97; at n=40 the prior is worth under
+   correct answers report 0.6488 instead of 0.97; at n=40 the prior is worth under
    three observations and the estimate is the data. That decay is what lets one
    rule protect the release gate *and* leave a 40-observation estimate accurate
    to within a few points.

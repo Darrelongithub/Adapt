@@ -816,3 +816,45 @@ def test_a_decision_row_is_immutable_and_replays_are_appended(
     assert replays == 3
     assert decision_rows == 1
     assert "permission denied" in str(caught.value).lower()
+
+
+def test_declared_tab_hidden_above_the_share_gate_abstains_for_data_quality(
+    client: TestClient, connection
+) -> None:
+    """The sixth flag now reaches the decision gate end to end.
+
+    Seven of twenty trials declared `tab_hidden` is a 0.35 share, above the
+    0.30 gate. The engine must say the instrument is the problem — and must not
+    bill for saying it.
+    """
+    learner = f"learn-hidden-{uuid.uuid4().hex[:6]}"
+    events = []
+    for index in range(20):
+        events.append(
+            {
+                "learner_id": learner,
+                "skill": "skill.fractions",
+                "item_id": f"i-hidden-{index:03d}",
+                "correct": index % 3 != 0,
+                "ts": (NOW - timedelta(minutes=40 - index)).isoformat(),
+                "seq": index,
+                "session_id": "s-hidden",
+                "tab_hidden": index < 7,
+            }
+        )
+    observed = client.post(
+        "/v1/observe",
+        json={"events": events},
+        headers={**_auth(connection), "Idempotency-Key": f"batch-{uuid.uuid4().hex}"},
+    )
+    assert observed.status_code == 202, observed.text
+    assert observed.json()["flags"]["tab_hidden"] == 7
+
+    resp = _decide(client, connection, learner)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["abstain"] is True
+    assert body["reason"] == "data_quality"
+    assert "tab_hidden" in body["flag_evidence"]["counted"]
+    assert body["flag_evidence"]["uninformative_share"] >= 0.3
+    assert resp.headers["x-adapt-billed"] == "0"

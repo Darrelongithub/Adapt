@@ -26,6 +26,7 @@ TABLES = (
     "decisions",
     "learner_mastery",
     "learners",
+    "learning_event_keys",
     "learning_events",
     "observe_batches",
     "skill_priors",
@@ -33,6 +34,7 @@ TABLES = (
     "tenants",
     "webhook_attempts",
     "webhook_deliveries",
+    "webhook_due",
 )
 
 

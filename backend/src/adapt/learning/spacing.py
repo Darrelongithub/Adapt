@@ -6,8 +6,10 @@ KDD 2016) -- a logistic-free, closed-form model of how long a memory lasts:
     log2(half_life) = w . f(features)
 
 Labels come from *observed* outcomes rather than a fixed ladder: after a
-successful recall with lag ``L``, the half-life is estimated as ``L/2``; after a
-lapse it is estimated as ``2L``. Fitting is ridge regression toward a prior mean,
+successful recall with lag ``L``, the half-life is estimated as ``1.5L``; after a
+lapse it is estimated as ``0.5L`` (``HIT_LABEL_FACTOR`` / ``LAPSE_LABEL_FACTOR``
+below — a survived lag is a lower bound, a lapse is evidence it was shorter).
+Fitting is ridge regression toward a prior mean,
 which keeps a learner with three reviews from getting wild extrapolations.
 
 Expected recall at lag ``d`` hours: ``p = 2 ** (-d / half_life)``. Reviews are

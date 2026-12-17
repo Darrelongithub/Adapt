@@ -1617,3 +1617,75 @@ loaded runner, a published port and 768 `TestClient` tests to find it.
 widened window and would have caught §24.5 in increment 1. `TestClient` stays for
 everything else — it is faster and it is right for anything that is not about
 ordering — but no test of a promise may use it.
+
+## 25. M1 hardening (0018): constraints where prose was, and a worker that respects RLS
+
+Six gaps in `KNOWN_GAPS` were closed in one migration and three modules. The
+decisions worth recording are the ones that could have gone the other way.
+
+### 25.1 Event identity lives in a non-partitioned table
+
+`learning_events` is `PARTITION BY RANGE (ts)`, so a unique index over
+`(tenant_id, learner_id, session_id, seq)` cannot exist on it — the partition key
+must be in every unique index. Adding `ts` to the key would enforce only "the
+same event with the same timestamp", which is not the rule. `learning_event_keys`
+holds the identity with the primary key the rule needs, and a `BEFORE INSERT`
+trigger claims it.
+
+Two details are deliberate:
+
+* **The trigger returns NULL, it does not raise.** The service pre-filters and
+  reports `duplicates`; the trigger is the backstop for the case the pre-filter
+  cannot cover (two commits racing). Raising would turn a retry into a 500, and
+  a host re-sending a batch because it timed out is doing the right thing.
+* **The NOT EXISTS arm reads the events table.** That is what refuses a re-send
+  of an event stored *before* the identity table existed. Without it, the
+  migration would need a backfill, and this repository's rule is that a
+  migration carries schema and not data. A test inserts a duplicate directly
+  through the app role, bypassing the service, and watches the database skip it.
+
+### 25.2 The webhook worker reads a catalogue, not the delivery table
+
+`webhook_deliveries` is FORCEd RLS; a worker with no tenant context sees zero
+rows, and a `SECURITY DEFINER` function with `row_security = off` is refused for
+the same reason (0007 records it). The options were a `BYPASSRLS` role or a
+narrow catalogue. `db/roles.py` exists to make the first impossible, so 0018
+adds `webhook_due`: delivery id, tenant id, due time — no learner, no skill, no
+payload, no status a customer would read.
+
+`adapt_app` holds no privilege on it. A `SECURITY DEFINER` trigger on
+`webhook_deliveries` is the only writer, so a row can appear only from a delivery
+row the caller already wrote under its own RLS, and no request can read another
+tenant's queue. The worker connects as the owner, enumerates tenants from the
+catalogue, and still attempts every delivery inside that tenant's transaction.
+
+### 25.3 The failed-auth window is shared, and its fallback is named
+
+The in-process limiter is now the fallback rather than the design. With Redis
+reachable, failures live in a sorted set keyed by `sha256(address)`; the address
+itself never becomes a key. Three consecutive Redis errors open a 30-second
+breaker so a dead cache costs one connection attempt per outage, not one per
+failed login. Falling back keeps the local budget and sets
+`FailureLimiter.shared_degraded`, so degradation is visible instead of inferred.
+
+The alternative — fail closed — was rejected: authentication is the door to every
+route, and a cache outage must not become a product outage. The cost is stated
+rather than hidden: during a Redis outage each replica has its own budget again.
+
+### 25.4 A webhook target must resolve to a public address
+
+`UrllibTransport` already refused redirects and non-https URLs. It now also
+resolves the host at delivery time and refuses loopback, private, link-local,
+multicast, reserved and unspecified addresses. Delivery time, not
+connection-create time, because DNS is what changes. `ADAPT_WEBHOOK_ALLOW_PRIVATE`
+exists for a local receiver under test and is never set in production.
+
+### 25.5 OpenAPI request bodies are attached, not inferred
+
+`observe` and `decide` read the raw bytes so a replay hashes exactly what
+arrived; a typed parameter would make FastAPI re-serialise and the hash would
+describe a different document. The routes therefore attach a `requestBody`
+referencing a Pydantic model that is registered in `components.schemas`, and
+`tests/test_openapi_bodies.py` asserts the documented event fields are *exactly*
+`ALLOWED_FIELDS`. The models are documentation; `parse_event` remains the
+enforcement, and the error code stays `payload_invalid {field}`.

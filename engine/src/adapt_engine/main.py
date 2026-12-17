@@ -28,7 +28,7 @@ from adapt_engine.api.mastery import router as mastery_router
 from adapt_engine.api.metrics import router as metrics_router
 from adapt_engine.api.observe import router as observe_router
 from adapt_engine.auth.audit import AuthFailureAuditor
-from adapt_engine.auth.rate_limit import FailureLimiter
+from adapt_engine.auth.rate_limit import FailureLimiter, make_shared_window
 from adapt_engine.auth.touch import DEFAULT_FLUSH_INTERVAL_SECONDS as DEFAULT_FLUSH_INTERVAL
 from adapt_engine.auth.touch import LastUsedRecorder
 from adapt_engine.clock import Clock, SystemClock
@@ -38,6 +38,7 @@ from adapt_engine.console import router as console_router
 from adapt_engine.crypto.keyring import Keyring, UnknownKeyId
 from adapt_engine.crypto.store import DataKeyStore
 from adapt_engine.db import check_database, create_db_engine
+from adapt_engine.decide.schema import DecideRequestIn
 from adapt_engine.errors import (
     AdaptError,
     ConfigError,
@@ -48,6 +49,7 @@ from adapt_engine.errors import (
 )
 from adapt_engine.logging import LoggingMiddleware, configure_logging
 from adapt_engine.observe.limits import IngestLimiter
+from adapt_engine.observe.schema import ObserveBatchIn
 from adapt_engine.webhooks import dispatch as webhooks
 from adapt_engine.webhooks.transport import UrllibTransport
 
@@ -69,6 +71,23 @@ def check_redis(redis_url: str) -> bool:
         if client is not None:
             with contextlib.suppress(Exception):
                 client.close()
+
+
+def build_failure_limiter(settings: Settings, clock: Clock) -> FailureLimiter:
+    """The failed-auth limiter, shared over Redis outside the test env.
+
+    The suite runs with no cache on purpose (a unit test should not need one),
+    and a test that wants the shared path injects a limiter with a window of its
+    own. In every served environment the window is shared, because the whole
+    point of 0018's limiter change is that N replicas must not mean N times the
+    guessing budget.
+    """
+    if settings.env == "test":
+        return FailureLimiter(clock=clock)
+    return FailureLimiter(
+        clock=clock,
+        shared=make_shared_window(settings.redis_url),
+    )
 
 
 def create_app(
@@ -118,7 +137,7 @@ def create_app(
     app.state.clock = active_clock
     app.state.engine = active_engine
     app.state.auth_limiter = (
-        auth_limiter if auth_limiter is not None else FailureLimiter(clock=active_clock)
+        auth_limiter if auth_limiter is not None else build_failure_limiter(settings, active_clock)
     )
     app.state.ingest_limiter = (
         ingest_limiter
@@ -145,7 +164,7 @@ def create_app(
     # leaves the process until ADAPT_WEBHOOK_DELIVERY=enabled (DECISIONS §16).
     app.state.webhooks = (
         webhooks.Dispatcher(
-            UrllibTransport(),
+            UrllibTransport(allow_private=settings.webhook_allow_private),
             target_for=lambda conn, connection_id: webhook_target(
                 conn, app.state.crypto, connection_id
             ),
@@ -194,6 +213,7 @@ def _install_openapi(app: FastAPI) -> None:
         )
         components = schema.setdefault("components", {})
         components.setdefault("securitySchemes", {})
+        _register_request_models(components)
         for path, item in schema.get("paths", {}).items():
             if not path.startswith("/v1") or path in ("/v1/health", "/v1/version"):
                 continue
@@ -229,6 +249,22 @@ def _install_openapi(app: FastAPI) -> None:
         return schema
 
     app.openapi = custom_openapi  # type: ignore[method-assign]
+
+
+def _register_request_models(components: dict[str, Any]) -> None:
+    """Publish the request-body models the routes reference by ``$ref``.
+
+    A route that reads ``request.body()`` has no typed parameter, so FastAPI
+    never adds its model to ``components``. Registering it here keeps the
+    document self-contained: the ``$ref`` in ``openapi_extra`` resolves, and
+    ``tests/test_openapi_bodies.py`` fails if that stops being true.
+    """
+    schemas = components.setdefault("schemas", {})
+    for model in (ObserveBatchIn, DecideRequestIn):
+        document = model.model_json_schema(ref_template="#/components/schemas/{model}")
+        for name, definition in document.pop("$defs", {}).items():
+            schemas.setdefault(name, definition)
+        schemas.setdefault(model.__name__, document)
 
 
 def create_app_from_env() -> FastAPI:

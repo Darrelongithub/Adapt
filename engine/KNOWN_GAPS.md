@@ -5,9 +5,11 @@ environment it claims to be for. They are listed rather than implied: an
 unverified acceptance line that nobody wrote down becomes a false claim in a
 month.
 
-Last updated: M1 increment 6 (abstention metrics). §23 and the `decision_unknown`
-half of §24 are closed; §25-§27 record what the flag fixes and the metering proof
-leave open; §28 records what the metrics endpoint cannot count and why.
+Last updated: M1 hardening (0018). Six gaps closed in this pass: §2b, §2c,
+§2d, §2e, §31, and the *implementation* half of §3/§6 (a shared limiter exists
+and is tested against a fake; no live Redis has answered yet). §1a has a worker
+now but still no real receiver; §2 and §3 remain open on verification, not on
+code.
 
 ## Standing gaps at a glance
 
@@ -24,13 +26,8 @@ has never been reachable.
 | **Data-key rotation unsupported**: one data key per tenant, no version history | increment 5 | a single tenant's key cannot be rotated without orphaning rows | §14 |
 | **Console screens owed**: credit usage, ledger listing, key management, learner inspector, failure review | increment 4 | operators work from `psql` and a CLI | §8, §9, §11 |
 | **Per-process limiter** and in-memory auth cache: nothing is shared | increment 3 | two replicas allow twice the failures | §6 |
-| **Webhooks have never reached a real receiver**: the transport is exercised against a fake | increment 1 (M1) | TLS, DNS, a receiver's real behaviour, and a proxy in the way are unverified | §1 |
-| **Nothing schedules the dispatcher**: `run(now=...)` is called by tests, not by a worker | increment 1 (M1) | deliveries sit pending until a worker exists | §1 |
+| **Webhooks have never reached a real receiver**: the transport and the worker are exercised against a fake | increment 1 (M1) | TLS, DNS, a receiver's real behaviour, and a proxy in the way are unverified | §1, §1a |
 | **Webhook delivery is off by default** (`ADAPT_WEBHOOK_DELIVERY`) | increment 1 (M1) | turning it on is the untested path | §1 |
-| **`tab_hidden` cannot be set**: the event allowlist has no visibility channel, so one documented flag never fires | increment 2 (M1) | a flag the docs name is silently always false | §2b |
-| **Event duplicates are refused in code, not by a constraint**: a partitioned table cannot carry a global unique index | increment 2 (M1) | two concurrent batches could insert the same `(learner, session, seq)` | §2c |
-| **Nothing schedules `ensure_event_partitions.py`**: partitions are created 24 months ahead by the migration | increment 2 (M1) | after the window, events land in the default partition and lose pruning | §2d |
-| **Observe stores events; nothing reads them back yet** | increment 2 (M1) | 400k rows are accumulated unverified until increment 3 consumes them | §2e |
 | **The 400k-event load test ran on a dev PostgreSQL**, not the image or a tuned server | increment 2 (M1) | the µs/event figure is relative, not a capacity plan | §2f |
 | **Metering is proved for `decide` only**: `predict` and `probe` are priced and do not exist | increment 5 | a new route could bill without an empty-ledger test | §26 |
 | **Credit exhaustion under load is untested**: nothing has run a tenant to zero | increment 5 | the `402` before the reservation, and the fairness codes under concurrency, are unverified | §26 |
@@ -38,7 +35,7 @@ has never been reachable.
 | **Five metric series are `null`**: refusals, errors and the three axes have no store | increment 6 | a dashboard will show "unmeasured" where a buyer expects 0 | §28 |
 | **`abstention_polling` is calibrated on one fixture**: the baseline is a median, the threshold is 5× by contract | increment 6 | a tenant with uniformly high retries never alerts, and a real polling host in a quiet tenant is invisible | §28 |
 
-## 1a. Webhook delivery has never left the process
+## 1a. Webhook delivery has a worker, and still has never left the process
 
 **What is claimed:** a webhook reaches the customer's endpoint, signed with
 Standard Webhooks, retried five times.
@@ -49,80 +46,72 @@ a fake transport that counts calls and returns a chosen status. No DNS lookup,
 no TLS handshake and no real receiver has ever been involved, because
 `ADAPT_WEBHOOK_DELIVERY` defaults to `disabled` and this sandbox has no egress.
 
-**What closes it:** a receiver under our control (the sandbox demo in increment
-7 can host one), one real 2xx, one real 500, and one timeout — with the
-`webhook-*` headers captured and verified.
+**What closes it:** a receiver under our control, one real 2xx, one real 500,
+and one timeout — with the `webhook-*` headers captured and verified.
 
-**Also open:** nothing calls `Dispatcher.run` on a schedule yet. It is a method
-that takes `now`, which is what makes the retry schedule testable; a worker that
-calls it every few seconds is later work, and until it exists a delivery stays
-`pending`.
+**What 0018 added:** `webhooks/worker.py` plus `adapt worker webhooks` and a
+compose service. The worker reads `webhook_due` (an id-and-time catalogue kept
+in step by a trigger, because `webhook_deliveries` is FORCEd RLS and a
+cross-tenant read there is the thing RLS exists to refuse), opens each tenant's
+transaction, and calls `Dispatcher.run` inside it. Tests drive the loop against
+a fake transport, including the fifth-attempt exhaustion and the reschedule.
+What they cannot prove is a real TLS handshake, a real DNS answer, or a real
+receiver's behaviour — that is still gap §1.
 
-## 2b. `tab_hidden` is in the vocabulary and cannot be recorded
+## 2b. ~~`tab_hidden` is in the vocabulary and cannot be recorded~~ — closed by 0018
 
-**What is claimed:** MEASUREMENT §4 lists six validity flags, including
-`tab_hidden` ("the document was not visible mid-trial").
+The event allowlist carries an optional `tab_hidden: bool`, `flags.apply_flags`
+emits the flag when a host reports it, and a test drives seven of twenty
+declared losses through `observe` and asserts `decide` abstains for
+`data_quality` above the 0.30 share. Absent means "not reported", never
+"visible": the flag is not inferred from anything.
 
-**What was actually verified:** five of the six are computed at ingest and
-covered by tests (`rapid_guess`, `straight_line`, `device_change`, `assisted`,
-`repeated_item`). `tab_hidden` is in the column's CHECK constraint and in the
-documented list, and **no input can set it**: the event allowlist has no
-visibility field, and inventing one would be a contract change made by the
-implementation.
+Residual, recorded: a host that never sends the field produces no `tab_hidden`
+signal at all. That is the honest state — the engine cannot know what it was not
+told — but coverage of the flag depends on the host.
 
-**What closes it:** a doc-owner decision — either the field is added to the event
-allowlist (a contract change with its own review), or the flag is removed from
-the vocabulary. Until then a query on `'tab_hidden' = ANY(validity_flags)` is
-always empty, by design rather than by accident.
+## 2c. ~~Event dedupe is a query, not a constraint~~ — closed by 0018
 
-## 2c. Event dedupe is a query, not a constraint
+`learning_events` is partitioned by `ts`, so a unique index over
+`(tenant_id, learner_id, session_id, seq)` cannot exist on it. The invariant now
+lives in a non-partitioned identity table, `learning_event_keys`, with exactly
+that primary key, and a `BEFORE INSERT` trigger claims the key and returns NULL
+(skips the row) when it is already claimed. The trigger also refuses a re-send
+whose original event predates the identity table, so no backfill is needed and a
+migration carries no data statement.
 
-**What is claimed:** an event that the host re-sends (same `learner_id`,
-`session_id`, `seq`) is stored once.
+Verified: a direct `INSERT` through the app role with a duplicate triple writes
+nothing and does not raise (the row is skipped), while a different `seq` is
+stored — a test that bypasses the service on purpose. The pre-existing advisory
+lock stays: it is what makes the *response counts* accurate, since the service
+still pre-filters to report `duplicates`.
 
-**What was actually verified:** a duplicate inside a batch, and a duplicate
-against stored events, are both counted as `duplicates`, not inserted, and not
-charged — asserted by two tests.
+Residual, recorded: the trigger's `NOT EXISTS` arm is one index probe per event
+carrying a session and a sequence. The load test has not been re-run since.
 
-**Why not a constraint:** `learning_events` is partitioned by `ts`, and a unique
-index on a partitioned table must include the partition key. A uniqueness rule
-over `(tenant_id, learner_id, session_id, seq)` therefore cannot exist across
-months; making it work would mean a unique index on the partition key too, which
-is not the rule. `learning_events_dedupe_idx` makes the check an index probe.
+## 2d. ~~Nothing schedules the partition maintenance~~ — scheduled by 0018
 
-**What is left open:** two *concurrent* batches carrying the same triple can both
-insert it — the check reads before either commits. Closing that needs either a
-non-partitioned identity table with a unique constraint, or an advisory lock per
-`(learner, session)`; both are redesigns, not bug fixes, and are deliberately not
-done here.
+`adapt worker partitions` is the caller `ensure_event_partitions.py` never had:
+it extends the window, then checks (a row in the default partition, or fewer
+than `--min-ahead` months provisioned), prints a JSON line, and exits non-zero on
+an alert so the compose restart policy makes the failure visible. A compose
+service runs it daily.
 
-## 2d. Nothing schedules the partition maintenance
+**Still open:** it has never run inside compose (gap §1), and no alerting system
+is wired to the exit code — "restarting container" is the pager.
 
-**What is claimed:** `learning_events` has a month partition for every month in
-the window, and a `DEFAULT` partition as the safety net.
+## 2e. ~~Nothing reads learning events back yet~~ — closed by increments 4–6
 
-**What was actually verified:** migration `0011` creates 24 monthly partitions
-from the month it runs, plus the default; `scripts/ensure_event_partitions.py`
-creates missing ones and `--check` fails when the default partition holds a row
-or fewer than two months are provisioned (both behaviours tested).
+`decide/service.snapshot` reads the learner's last three outcomes
+(`_recent_answers`) and the uninformative-flag share over the last twenty
+(`_flagged_share`), both ordered by a total tie-break
+(`ts DESC, created_at DESC, seq DESC NULLS LAST, id DESC`). 0018 adds a covering
+index with exactly that order, so the two lookaheads are index scans rather than
+sorts.
 
-**What is left open:** no cron entry, no Kubernetes CronJob, nothing in
-`engine/` calls it on a schedule. A deployment that runs for two years without
-running it will put events into the default partition — which is why the check
-exists and why it fails rather than warns.
-
-## 2e. Nothing reads learning events back yet
-
-**What is claimed:** observe is the write half of the learning loop.
-
-**What was actually verified:** the write half — validation, flags, quota,
-idempotency, tenancy — with 36 tests and a 400,000-event load test.
-
-**What is left open:** there is no reader. Increments 3–5 (models, `decide`,
-reports) consume these rows; until they land, a bug in the stored *shape* (a
-wrong timezone, a mis-set flag) would be found by a test rather than by a
-consumer. This is the largest unverified surface in M1 so far, and it is
-inherent to building the write side first.
+The sentence survived here for two increments after the code stopped being true.
+It is removed rather than kept "for context": a stale gap is how a reader learns
+to distrust the list.
 
 ## 2f. The load test ran on a development database
 
@@ -213,7 +202,14 @@ readable from where the fix was being written.
 
 `/v1/health` reports `redis: false` in every run so far, because no Redis was
 available. The probe is bounded and its failure mode is tested; a successful
-`PING` path is not. Closes with gap 1 (`docker compose up` brings `redis:7`).
+`PING` path is not.
+
+**What 0018 added:** a Redis-backed failed-auth window
+(`RedisFailureWindow`) and its wiring outside the test environment. Its logic is
+tested against a faithful sorted-set fake — including two limiters sharing one
+budget and the breaker after three errors — but a real `PING`, a real `ZADD` and
+real latency are still unverified. Closes with gap 1 (`docker compose up` brings
+`redis:7`).
 
 ## 4. ~~No HTTP surface is tenant-scoped yet~~ — closed by increment 3
 
@@ -250,21 +246,21 @@ no violations` and exited **0**, i.e. it built against a branch that was not in
 the tree it was compiling. The same tree with the new guard exits **2** with
 `the contract is not in this tree: no file at …/docs/v2/INTEGRATION.md`.
 
-## 6. The rate limiter is per process, not per cluster
+## 6. The rate limiter is shared in code; the cluster path is unverified
 
-`FailureLimiter` is in-memory (DECISIONS.md §6), so **N processes = N× the
-budget**: with three replicas an attacker gets 60 failures per minute per
-address instead of 20, and a restart clears every window. The budget is per
-address, not per key, so one busy NAT shares it — but validation runs first, so
-a valid key from that address is never refused (DECISIONS.md §6).
+`FailureLimiter` keeps its in-process deque as the **documented fallback**, and
+uses a Redis sorted-set window whenever one is configured and reachable. The key
+is `sha256(address)` truncated — the address never becomes a Redis key — and
+after three consecutive Redis errors a breaker skips the cache for 30 seconds so
+a dead cache costs one connection attempt, not one per failed login. Falling
+back does not open the door: the local window still refuses the same budget, and
+`FailureLimiter.shared_degraded` says the shared budget was lost.
 
-No `X-Forwarded-For` handling: behind a load balancer every request looks like
-it came from the balancer, and one attacker's failures would then be charged to
-everyone. Trusting that header without a configured trusted proxy would be
-worse (any client could set it).
-
-**What closes it:** a shared window in Redis, once gap 3 closes, plus a
-trusted-proxy configuration for client-address extraction.
+**Still open:** no live Redis has answered (gap §3), so the cluster property is
+proven against a fake, not a cluster. And there is still no `X-Forwarded-For`
+handling: behind a load balancer every request looks like it came from the
+balancer, which would charge one attacker's failures to everyone. That needs a
+trusted-proxy configuration, not a header check.
 
 ## 7. Keys expire, but nothing rotates them and nothing sweeps them
 
@@ -601,19 +597,19 @@ that catch a wrong number. The committed SVG/JSON sidecar is the reproducible
 artifact; the PNG is generated by hand and should be regenerated when the block
 model changes.
 
-## 31. The OpenAPI document has no request bodies
+## 31. ~~The OpenAPI document has no request bodies~~ — closed for observe and decide by 0018
 
-Every route reads JSON itself (allowlisted keys, manual 422), so `requestBody` is
-absent from the generated OpenAPI document for `observe`, `decide` and
-`POST /v1/learners`. The SDK generator therefore declares those bodies by hand in
-one table (`sdk/generate.py`, `BODIES`, taken from `INTEGRATION.md` §6A) instead of
-deriving them. That table can drift from the routes: a field added to
-`/v1/observe` and not to `BODIES` breaks at runtime, not at generation time.
+`POST /v1/observe` and `POST /v1/decide` keep reading the raw bytes (a replay
+has to hash exactly what arrived), so their bodies cannot be inferred from a
+typed parameter. They now carry an explicit `requestBody` referencing
+`ObserveBatchIn` / `DecideRequestIn`, with the schemas published in
+`components.schemas`. `POST /v1/learners` already used a Pydantic model.
 
-The fix is pydantic request models on the routes, which would put the bodies in
-the document and let `BODIES` be deleted. It is M2 work — it touches every route's
-error paths, which the contract's `422 payload_invalid {field}` behaviour depends
-on.
+`tests/test_openapi_bodies.py` asserts three things: the `$ref` resolves, the
+documented event fields are **exactly** `ALLOWED_FIELDS`, and the documented
+required set is the enforced one. The hand-written `BODIES` table in
+`sdk/generate.py` can now be derived; until it is, it remains a second copy and
+the test above is what keeps the first copy honest.
 
 ## 32. The console cannot show a connection's last event or event volume
 
