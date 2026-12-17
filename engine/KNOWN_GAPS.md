@@ -788,3 +788,129 @@ been through the 400k-event load test. The index is partial
 (`WHERE latency_ms IS NOT NULL`) and the lookback query is unchanged, so the
 expectation is "no change", which is exactly the kind of expectation that should
 be measured rather than asserted.
+
+---
+
+## 35. Layer 2a ships the model, not its calibration
+
+`0021` and the `l2` routes are real: probes are deterministic and resumable,
+factors and dimensions come back as ranges, hypotheses refuse trait language at
+both the service and the database, the DAG refuses cycles, and stuck detection
+returns its own arithmetic. What is **not** here is any number that says how
+well any of it predicts.
+
+* **Calibration is `null`.** `brier_score` and `ece` are columns with no writer.
+  They need predictions made *before* an outcome, which needs a host to accept a
+  decision and report back, which is Phase 4's job. Until then `GET
+  /v1/learners/{id}/dimensions` returns `calibration: null` and says why.
+* **Factor priors are the probe's, not the population's.** `estimate_factors`
+  derives range walls from the eight scored trials of one session. There is no
+  normative sample, no age band and no cross-tenant pooling — by design (ADR-001),
+  but it means the range width is a statement about the evidence, not a
+  confidence interval in the statistical sense.
+* **`hypotheses/service.py` has no scheduler.** Statements are drafted from an
+  observation and can be confirmed by replication, but nothing polls detectors
+  into hypotheses automatically; a host or a worker has to call
+  `refresh_hypotheses`. The lifecycle table is exercised in tests, not in a loop.
+* **The detectors are untried against real cohorts.** `visual_representation_benefit`,
+  `teachback_gain` and `scene_prediction_gap` are deliberately inert: their input
+  (a rendered scene, an explanation, a predicted scene) does not exist in the
+  event vocabulary yet. They are catalogued with their data needs so the gap is
+  visible rather than looking like an oversight.
+* **No UI controls ship with this phase.** The blueprint's "reference UI
+  controls" for factors, preferences and stuck prompts are Phase 6; until then
+  these are host-facing routes with a generated SDK and no screen.
+
+**What closes it:** Phase 4 (accept/contest responses and applied adaptations,
+which give calibration something to score) and Phase 6 (the console). The
+honest summary for a host today: "the model is computed and never hides its
+uncertainty; it is not yet calibrated against outcomes we observed."
+
+---
+
+## 36. Layer 3 is enforced in the engine, not yet rendered in a UI
+
+Phase 4 ships the profile, the accessibility contract, the four responses, the
+contestation path and the shadow harness — all with database-level refusals and
+tests. What does not exist yet:
+
+* **No reference UI.** The blueprint's `Accept / Later / No / Contest` control,
+  the persistent `Read aloud / More time / Stop or Break` bar, and the
+  "one recommendation + ≤2 alternatives, reason quoting stored numbers" layout
+  are Phase 6. The routes and the SDK methods exist; a host has to build the
+  screen.
+* **`cognitive_support` has no seeded strategy catalogue or claim subset.** The
+  ten strategies are a closed list in `profiles/registry.py` and are named in
+  served recommendations, but there is no per-strategy evidence table and no
+  `certainty: low` claim set for this profile. Until there is, a served strategy
+  is a procedure with a name, not a cited finding.
+* **Single-case analysis is storage, not statistics.** Rows carry phase,
+  repetition and assistance, and the API returns them; the randomisation test
+  and the visual-analysis summary ADR-001 §6 requires are not implemented.
+  `replications: n` is not yet computed.
+* **The accessibility contract is checked, not audited.** The engine compares a
+  declaration against a requirement; it cannot tell whether the declaration is
+  true. ADR-001 §6 requires audits with actual assistive technology before a
+  pilot, and no such audit has happened in this build.
+* **`adult_general` surfaces are unchecked.** A host that never declares a
+  surface is served without the contract check — a deliberate compatibility
+  choice (DECISIONS §29.4), and the reason the check is not a security control.
+
+**What closes it:** Phase 6 for the controls and the console; a pilot week with
+real assistive technology for the audit; a seeded, cited strategy catalogue
+before any strategy effect is claimed.
+
+---
+
+## 37. The model registry ships without a model
+
+Phase 5 delivers the registry, the shadow store, the promotion gate, the replay
+safety checks and drift rollback — and **no trained model**. There is no artifact
+in the repository, no ONNX file, and no tenant with an active pointer.
+
+* **Nothing has been trained.** A candidate needs labelled rows from a pilot, and
+  the pilot is Phase 6. `cross_tenant_training_opt_in` defaults to `false`, so
+  even with data, training pools nothing across tenants until a tenant says so.
+* **ONNX is verified, not exercised.** `models/runtime.load_onnx` is written
+  against `onnxruntime` (one thread, sequential, optimisation disabled, hash
+  checked first), but the `ml` extra is not installed here, so the branch is
+  covered by review rather than by a test. A linear candidate — the path
+  `test_models.py` exercises — needs nothing beyond the standard library.
+* **The gate is exercised on synthetic rows.** G1–G6 and the two safety gates are
+  tested with 100 hand-built rows that are deliberately separable; a real
+  distribution will make G1 and G6 harder to pass, which is the correct direction
+  for the gate to be wrong in, but it has not been observed.
+* **Drift's tolerance is a guess with a reason.** 0.12 over a 50-row window is
+  twice the width a window that size can resolve; whether it is too tight or too
+  loose in a live tenant is exactly what the shadow period is for.
+* **No route exposes the registry.** `models/` is a service layer plus tests; a
+  control-plane API for registering and promoting a candidate is Phase 6
+  (`/v1/admin/models/...` does not exist).
+
+**What closes it:** a pilot cohort with outcomes, one trained candidate, one
+shadow period measured against the engine, and the admin routes. Until then the
+honest status is: the gate exists, and nothing has passed through it.
+
+---
+
+## 38. Phase 6 did not add console screens, and the reason is the traceability gate
+
+`tests/test_console.py` asserts that **every** value on the console traces to a
+declared endpoint and changes when the data changes. That gate is the console's
+whole value: it is why no number on the screen is a literal.
+
+The Layer 2a/2b/3 surfaces (factors, dimensions, hypotheses, profile,
+observations, responses, experiment metrics) therefore need three changes each —
+`_live_state`, `data-map.json`, and `console_trace.mjs` — before one panel may
+render. Doing that for seven surfaces in the same pass as the phases that created
+them would have meant either a rushed gate or a panel that renders a placeholder,
+and both are worse than an honest absence.
+
+**What exists instead:** every new surface is a documented route
+(`INTEGRATION.md` §6A), a generated SDK method (both clients), and a service
+function with tests. A host can build against them today; the console cannot show
+them yet.
+
+**What closes it:** a console pass with one panel per surface, each with its
+`data-map.json` entry and its mutation test. The gate will refuse a shortcut, which
+is the point.

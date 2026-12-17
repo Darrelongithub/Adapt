@@ -1841,3 +1841,197 @@ behaviour exactly as it was for hosts that send no modality.
 A change of modality mid-session attaches `device_change` — severity `context` —
 and nothing else. It is not evidence of inattention, and ADR-001's premise is
 that support is context, not penalty.
+
+## 28. Layer 2a (0021): ranges, determinism, and a capability bump that is earned
+
+Phase 3 adds the cross-domain model. It is the first increment where the engine
+says something about a learner that is not one construct's mastery, so three
+kinds of restraint were designed in rather than added later.
+
+### 28.1 A factor is a range, and "calibration is null" is a valid answer
+
+`learner_factors` stores `low`/`high` (CHECK `low >= 0`, `high <= 1`,
+`low <= high`) and `learner_dimensions` stores the same plus `brier_score`/`ece`.
+No route returns a scalar about a person. `calibration` is `null` — not `0.5` —
+until there is a predicted probability to score against, because a placeholder
+number is a claim with a decimal point.
+
+The 14 detectors keep the same floor as measurement: under `EARLY_SIGNAL_N = 8`
+attempts a detector returns nothing at all, and `dimension_ranges` returns `{}`
+rather than `0.5 ± 0.5`. "We do not know" is representable, and it is the default.
+
+### 28.2 A probe resumes exactly, and practice is not evidence
+
+`seed_of(*parts)` hashes to **62 bits** (the column CHECK refuses more, so a seed
+can round-trip through a signed 63-bit consumer), and every stimulus is derived
+from `(seed, task_id, trial_index)` alone. Two `POST /v1/probes/start` calls with
+the same nonce return the same `seed` and the same first item — that is what
+makes a session resumable on another device and a replay meaningful.
+
+The first round of every session is practice: `scored: false`, excluded from
+factors, and still advances the sequence. A practice round that counted would
+punish the learner for the two seconds in which they were learning the interface.
+
+### 28.3 Stuck has two axes, and fatigue is checked before the method
+
+`analyse` computes a z-score for recent accuracy and one for recent latency
+against the learner's **own** baseline (>= 8 trials; recent >= 5). Accuracy has
+to fall and latency has to move — in either direction — before anyone is called
+stuck. Guessing is fast and wrong; struggling is slow and wrong; either axis
+alone has a boring explanation.
+
+Causes are checked in a fixed order (`prerequisite` → `rapid_answering` →
+`untried_method`), and **fatigue pre-empts all three**: a long session gets
+"take a break", because blaming the method would poison the evidence used to
+judge the method later. `cause: null` is a legal verdict.
+
+### 28.4 `capability = 2`, `validation = 1`
+
+The code and its tests ship here (`tests/test_l2.py`), so `CAPABILITY_LEVEL`
+becomes 2. `VALIDATION_LEVEL` stays 1: no empirical gate has moved, so a host
+entitled to L2/L3 is served L2 with `limited_by: "validation"` where the
+construct allows it. This is exactly the ordering `test_levels.py` enumerates,
+and the golden decision bodies moved from `L1` to `L2` because they are served
+bodies, not because the estimator changed.
+
+### 28.5 The SDK generates `PUT`
+
+`sdk/generate.py` only collected `GET/POST/PATCH/DELETE`, so a `PUT` route was
+in the OpenAPI document and silently absent from both clients. It now collects
+`PUT` too, and the eight Layer 2a operations have chosen names in `NAMES` rather
+than path-derived ones (`post_probes_start` is not a method anyone calls twice).
+
+## 29. Layer 3 (0022): a profile, a contract, and four answers
+
+Phase 4 is where the engine starts serving a population whose measurement rules
+are different in kind, not degree. Four decisions carry it.
+
+### 29.1 The profile is a row, and the prohibition is a CHECK
+
+`learner_profiles` holds `profile ∈ {adult_general, cognitive_support}` and a
+settings document. ADR-001 forbids ability scores, percentiles, mental age,
+ranks, streaks and countdowns, so the table calls `adapt_settings_clean(settings)`
+— an `IMMUTABLE` SQL function over `jsonb_object_keys` — and refuses the row.
+`profiles/registry.py` refuses the same keys earlier with a 422 that names the
+key and never the value; a test asserts the two implementations agree on a
+sample of keys. **The absence of a row is `adult_general`**, so every pre-0022
+decision replays unchanged.
+
+### 29.2 A cross-profile row is a foreign-key violation
+
+Every learner-scoped table in 0022 references `(tenant_id, learner_id, profile)`
+on `learner_profiles`. That single composite key is what makes "a
+`cognitive_support` observation cannot hang off an `adult_general` learner" a
+statement about the database rather than a convention. It also means a profile
+change is a migration of rows, not an update of one column — which is why
+`set_profile` bumps `version` and the tests do not attempt a silent swap.
+
+### 29.3 `apply` cannot happen without `accept`, in the schema
+
+`approved_adaptations` carries `response` as a column defaulting to `'accept'`,
+a CHECK that it is `'accept'`, and a composite foreign key
+`(tenant_id, response_id, response)` into `decision_responses`. The service also
+checks; the database is what holds if a future console forgets. Verified by
+`test_accept_then_apply_and_apply_without_accept_is_404` (404 before accept) and
+by the CHECK itself.
+
+### 29.4 Accessibility is checked before evidence, and only when declared
+
+`evaluate()` gains three guards, in order: an unknown profile, the
+`cognitive_support` consent scope, and the surface contract. The contract guard
+runs **before** the evidence floor because evidence cannot help a learner whose
+screen cannot render the instruction. It runs **only when a surface was
+declared** (`Adapt-Surface`), because refusing every M1 integration on upgrade
+day is a breaking change dressed as accessibility; the honest statement is
+"undeclared surfaces are not checked", and that is what the code says.
+
+A missing contract lists *every* missing field: `missing_requirements` with one
+field would be a support ticket per field.
+
+### 29.5 Two new abstention reasons, and a suppression that is not one
+
+`missing_requirements` and `suggestion_cap` join METRICS §1.3 — both are
+customer-side and both have a fix. The cap is a **profile** setting: 3/day for
+`cognitive_support`, and **no cap** for `adult_general` (`0`, meaning unlimited).
+Capping the default profile would change M1 behaviour for every host on upgrade
+day — the console and the eight-parallel-decides test both caught the first
+version doing exactly that, which is why the cap is opt-in by profile. A learner's `no` is **not** an abstention: it
+filters the candidate action and falls through (`worked_example` →
+`next_item_difficulty`). Only when every option for a skill has been refused does
+the body abstain `unsupported_request`, with the refused list in `needs`.
+
+### 29.6 Contest down-weights; nothing deletes
+
+`contest` writes a `decision_responses` row and an `observation_annotations` row
+with weight 0.5 against the learner's most recent single-case observation, then
+re-runs the hypothesis refresh. Annotations are additive by construction: there
+is no `DELETE` path, and the weight CHECK is `> 0`, so "down-weight to nothing"
+is not expressible either.
+
+### 29.7 Shadow arms are computed, never shown
+
+`experiments/shadow.py` assigns `HMAC-SHA256(experiment:learner) & 1`. The arm is
+deterministic across devices, which is what makes a replay comparable; arm `b`
+is recorded and measured and never served, which is what makes it a shadow rather
+than an experiment on people. `metrics` reports `n` beside every mean and
+deliberately no p-value.
+
+## 30. Layer 2b (0023): a model is a candidate until a gate says otherwise
+
+Phase 5 adds the machinery for a learned model without letting one near a served
+body. Six decisions do the constraining.
+
+### 30.1 The default is the deterministic baseline, and it is representable
+
+`active_model_pointers.model_id` is **nullable**. `NULL` means "the engine's own
+rules serve this tenant", which is the state every tenant starts in and the state
+drift rollback returns to. The alternative — a mandatory pointer to a "baseline
+model" — would make the honest answer require a fake row.
+
+### 30.2 A model cannot be `active` without a passing gate report
+
+`model_versions_active_shape` requires `gate_report IS NOT NULL AND promoted_at
+IS NOT NULL` for `status = 'active'`. That is the *row*, not the report's
+contents; `shadow_runner.promote` reads `promotable` because "has a report" and
+"passed" are different claims. Both are asserted in `test_models.py`.
+
+### 30.3 G3 is about the gain, not the score
+
+The gate's third measurement is `AUROC(candidate) - AUROC(engine)` with a paired
+bootstrap interval that must exclude zero. A candidate that reaches 0.85 AUC while
+the engine already reaches 0.84 has not earned a promotion, and a point estimate
+would let it claim one. The resampling is SHA-256 counter mode, not `random`: a
+verdict that can change without the model changing is not a gate.
+
+### 30.4 A model with no declared groups cannot claim invariance, and cannot pass
+
+`G4_invariance` compares AUC per declared group against the overall AUC, with a
+5-point ceiling. When no groups are declared the gate **fails** rather than
+passing vacuously — the fair-model claim is the one easiest to make by omission.
+
+### 30.5 Two safety gates are not measurement gates
+
+`S1_adversarial` runs four degenerate learners (never right, always right,
+alternating, saturated) and requires a prediction inside `(0, 1)`; it is looking
+for absurdity, not accuracy. `S2_replay` recomputes up to 1,000 frozen rows twice
+and once with a re-ordered feature dict, and compares `repr()` — the runtime sums
+in the declared feature order precisely so floating-point associativity cannot
+move the last digit. Both are in the same report as G1-G6 because a candidate
+that fails either is unsafe, not merely unimpressive.
+
+### 30.6 Drift rolls back in one transaction, and the audit row is the receipt
+
+`drift.check_and_rollback` compares the mean shadow prediction against the
+observed rate over a window (`n >= 50`, tolerance 0.12). Drift clears the pointer,
+retires the model and writes `audit_log` row `model.rollback` with the numbers —
+all in the caller's transaction, so no request is served by a half-retired model.
+A window with no scoreable rows makes **no** drift claim: no evidence is not
+evidence of stability.
+
+### 30.7 The `ml` extra is optional and nothing in the base path imports it
+
+A linear candidate is pure Python (`sigmoid(w·x)`, no numpy — this image has
+none). `onnxruntime` is imported only inside `models.runtime.load_onnx`, with one
+intra-op thread, sequential execution and graph optimisation disabled, because a
+prediction that depends on thread scheduling is not reproducible. The artifact's
+SHA-256 is verified before the session is created.

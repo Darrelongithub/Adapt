@@ -28,12 +28,13 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 
+from adapt_engine.accessibility import contract as a11y
 from adapt_engine.decide import claims as claim_service
 from adapt_engine.decide.constructs import (
     ACTIONS,
@@ -50,6 +51,7 @@ from adapt_engine.mastery import bkt
 from adapt_engine.mastery.bkt import Params, State
 from adapt_engine.mastery.service import MIN_TRIALS, Prior, prior_for, served_body
 from adapt_engine.observe import flags as flag_rules
+from adapt_engine.profiles import registry as profiles
 from adapt_engine.tenants import tier_of
 
 #: Validity flags that say "this trial may not be the learner's", rather than
@@ -91,6 +93,22 @@ class Inputs:
     #: decision is evidence of what was true when it was served, and rewriting
     #: its inputs would be rewriting the evidence.
     consent: str = "granted"
+    #: The profile bundle (ADR-001). `adult_general` is the absence of a row, so
+    #: it is the default and every pre-0022 stored decision replays as it was.
+    profile: str = "adult_general"
+    #: The separate consent scope the support profile requires. Only read when
+    #: `profile` is `cognitive_support`.
+    consent_cognitive_support: str = "not_offered"
+    #: The host's surface declaration, or `None` when it has never declared one.
+    #: An undeclared surface is not checked (see `accessibility.contract`): a
+    #: breaking refusal on upgrade day is not an accessibility win.
+    surface: dict[str, Any] | None = None
+    #: Suggestions already served to this learner today, and the profile's cap.
+    suggestions_today: int = 0
+    max_suggestions_per_day: int = 0
+    #: Strategies this learner said `no` to for this skill. A `no` suppresses
+    #: the suggestion, it does not suppress the learner's learning.
+    suppressed: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -107,6 +125,12 @@ class Inputs:
             "flagged_share": self.flagged_share,
             "claims": dict(sorted(self.claims.items())),
             "consent": self.consent,
+            "profile": self.profile,
+            "consent_cognitive_support": self.consent_cognitive_support,
+            "surface": self.surface,
+            "suggestions_today": self.suggestions_today,
+            "max_suggestions_per_day": self.max_suggestions_per_day,
+            "suppressed": list(self.suppressed),
         }
 
     @classmethod
@@ -125,6 +149,12 @@ class Inputs:
             flagged_share=float(raw["flagged_share"]),
             claims={str(k): (None if v is None else str(v)) for k, v in raw["claims"].items()},
             consent=str(raw.get("consent", "granted")),
+            profile=str(raw.get("profile", "adult_general")),
+            consent_cognitive_support=str(raw.get("consent_cognitive_support", "not_offered")),
+            surface=raw.get("surface"),
+            suggestions_today=int(raw.get("suggestions_today", 0)),
+            max_suggestions_per_day=int(raw.get("max_suggestions_per_day", 0)),
+            suppressed=tuple(str(name) for name in raw.get("suppressed", ())),
         )
 
 
@@ -145,6 +175,7 @@ def snapshot(
     tenant_id: uuid.UUID,
     learner_id: str,
     skill: str,
+    surface: str | None = None,
 ) -> Inputs:
     """Read the evidence a decision may rest on. Raises ``LookupError`` if none."""
     row = conn.execute(
@@ -192,7 +223,97 @@ def snapshot(
         flagged_share=flagged,
         claims=cite,
         consent=consent_state,
+        **_layer3(conn, tenant_id=tenant_id, learner_id=learner_id, skill=skill, surface=surface),
     )
+
+
+def _layer3(
+    conn: Connection,
+    *,
+    tenant_id: uuid.UUID,
+    learner_id: str,
+    skill: str,
+    surface: str | None,
+) -> dict[str, Any]:
+    """The Layer 3 inputs: profile, its consent, the surface, the day's use.
+
+    Read in one place so a decision row records what was true when it was
+    served. An unknown surface id is `None` rather than an error: the host may
+    have retired a surface, and the decision is still answerable.
+    """
+    row = conn.execute(
+        text(
+            "SELECT profile, settings FROM learner_profiles"
+            " WHERE tenant_id = :tenant_id AND learner_id = :learner_id"
+        ),
+        {"tenant_id": tenant_id, "learner_id": learner_id},
+    ).one_or_none()
+    profile = "adult_general" if row is None else str(row.profile)
+    declared = None
+    if surface is not None:
+        surface_row = conn.execute(
+            text(
+                "SELECT capabilities FROM declared_surfaces"
+                " WHERE tenant_id = :tenant_id AND surface_id = :surface_id"
+            ),
+            {"tenant_id": tenant_id, "surface_id": surface},
+        ).one_or_none()
+        if surface_row is not None:
+            capabilities = surface_row.capabilities
+            if isinstance(capabilities, str):
+                capabilities = json.loads(capabilities)
+            declared = {"surface_id": surface, "capabilities": dict(capabilities or {})}
+
+    suggestions_today = int(
+        conn.execute(
+            text(
+                """
+                SELECT count(*) AS n
+                  FROM decisions
+                 WHERE tenant_id = :tenant_id
+                   AND learner_id = :learner_id
+                   AND NOT abstain
+                   AND issued_at >= date_trunc('day', now())
+                """
+            ),
+            {"tenant_id": tenant_id, "learner_id": learner_id},
+        ).scalar_one()
+    )
+    suppressed = tuple(
+        str(row.action)
+        for row in conn.execute(
+            text(
+                """
+                SELECT DISTINCT d.action
+                  FROM decision_responses r
+                  JOIN decisions d
+                    ON d.tenant_id = r.tenant_id AND d.id = r.decision_id
+                 WHERE r.tenant_id = :tenant_id
+                   AND r.learner_id = :learner_id
+                   AND d.skill = :skill
+                   AND r.response = 'no'
+                """
+            ),
+            {"tenant_id": tenant_id, "learner_id": learner_id, "skill": skill},
+        ).all()
+    )
+    profile_row = profiles.REGISTRY.get(profile)
+    return {
+        "profile": profile,
+        "consent_cognitive_support": (
+            _consent_state(
+                conn, tenant_id=tenant_id, learner_id=learner_id, scope="cognitive_support"
+            )
+            if profile_row is not None and profile_row.requires_cognitive_consent
+            else "not_offered"
+        ),
+        "surface": declared,
+        "suggestions_today": suggestions_today,
+        "max_suggestions_per_day": (
+            profile_row.max_suggestions_per_day if profile_row is not None else 0
+        ),
+        "suppressed": suppressed,
+    }
 
 
 def _recent_answers(
@@ -223,7 +344,9 @@ def _recent_answers(
     return [bool(row.correct) for row in reversed(rows)]
 
 
-def _consent_state(conn: Connection, *, tenant_id: uuid.UUID, learner_id: str) -> str:
+def _consent_state(
+    conn: Connection, *, tenant_id: uuid.UUID, learner_id: str, scope: str = "observe"
+) -> str:
     """The learner's effective `observe` consent, read the way the gate reads it.
 
     Expiry is applied against `now()` in SQL, not against a Python clock, so the
@@ -239,10 +362,10 @@ def _consent_state(conn: Connection, *, tenant_id: uuid.UUID, learner_id: str) -
               FROM learner_consent_current
              WHERE tenant_id = :tenant_id
                AND learner_id = :learner_id
-               AND scope = 'observe'
+               AND scope = :scope
             """
         ),
-        {"tenant_id": tenant_id, "learner_id": learner_id},
+        {"tenant_id": tenant_id, "learner_id": learner_id, "scope": scope},
     ).one_or_none()
     if row is None:
         return "not_offered"
@@ -329,6 +452,56 @@ def evaluate(
             needs={"consent": "observe"},
         )
 
+    # 2a. A profile this build does not have is not a decision about a learner.
+    if inputs.profile not in profiles.REGISTRY:
+        return _abstain(
+            inputs,
+            now=now,
+            decision_id=decision_id,
+            level=level,
+            series=series,
+            reason="unsupported_request",
+            needs={"profiles": list(profiles.PROFILE_NAMES)},
+        )
+
+    # 2b. The support profile needs its own scope. Agreeing to be observed so a
+    #     next item can be chosen is not agreeing to single-case measurement,
+    #     and ADR-001 §3 makes consent continuous rather than a checkbox.
+    if (
+        inputs.profile == profiles.COGNITIVE_SUPPORT.name
+        and inputs.consent_cognitive_support != "granted"
+    ):
+        return _abstain(
+            inputs,
+            now=now,
+            decision_id=decision_id,
+            level=level,
+            series=None,
+            reason="consent_withheld",
+            needs={"consent": "cognitive_support"},
+        )
+
+    # 2c. Accessibility before evidence: if the surface cannot render the
+    #     instrument, the evidence is irrelevant — the learner would not be able
+    #     to act on the advice. An undeclared surface is skipped (see
+    #     `accessibility.contract`), which is what keeps M1 hosts working.
+    if inputs.surface is not None:
+        match = a11y.match_contract("decide", inputs.surface)
+        if not match.ok:
+            return _abstain(
+                inputs,
+                now=now,
+                decision_id=decision_id,
+                level=level,
+                series=series,
+                reason="missing_requirements",
+                needs={
+                    "requirement": match.requirement,
+                    "missing": list(match.missing),
+                    "surface_id": inputs.surface.get("surface_id"),
+                },
+            )
+
     # 3. The evidence floor — the same one mastery serves, read from the same
     #    module, so the two endpoints cannot disagree about when a number exists.
     if inputs.trials < MIN_TRIALS:
@@ -390,8 +563,39 @@ def evaluate(
             contributing=["low_confidence"] if width > MAX_INTERVAL_WIDTH / 2 else [],
         )
 
-    # 6. Choose an action, and cite it or abstain trying.
-    action, reason, cites = _choose(estimate.value, inputs)
+    # 6. The profile's daily cap. Checked before an action is chosen so the
+    #    engine cannot spend its way to a recommendation it will not show.
+    if 0 < inputs.max_suggestions_per_day <= inputs.suggestions_today:
+        return _abstain(
+            inputs,
+            now=now,
+            decision_id=decision_id,
+            level=level,
+            series=series,
+            reason="suggestion_cap",
+            needs={
+                "cap": inputs.max_suggestions_per_day,
+                "used": inputs.suggestions_today,
+                "resumes_at": "next_local_day",
+            },
+        )
+
+    # 7. Choose an action, and cite it or abstain trying.
+    chosen, chosen_reason, cites = _choose(estimate.value, inputs)
+    # 8. A `no` suppresses that suggestion for this skill. It suppresses the
+    #    suggestion, never the learner: fall through to the next action the
+    #    profile allows, and abstain only when every option has been refused.
+    action, reason, cites = _without_suppressed(chosen, chosen_reason, cites, inputs)
+    if action is None:
+        return _abstain(
+            inputs,
+            now=now,
+            decision_id=decision_id,
+            level=level,
+            series=series,
+            reason="unsupported_request",
+            needs={"suppressed": list(inputs.suppressed), "skill": inputs.skill},
+        )
     if cites is None:
         return _abstain(
             inputs,
@@ -491,10 +695,36 @@ def _choose(value: float, inputs: Inputs) -> tuple[str, str, list[str] | None]:
     return "next_item_difficulty", reason, cites
 
 
+#: What to serve when the learner refused the first choice. The fallbacks stay
+#: inside the same evidence: a refused worked example becomes harder practice,
+#: not a different theory of the learner.
+_FALLBACK: Final = {
+    "worked_example": "next_item_difficulty",
+    "spaced_review": "next_item_difficulty",
+}
+
+
+def _without_suppressed(
+    action: str, reason: str, cites: list[str] | None, inputs: Inputs
+) -> tuple[str | None, str, list[str] | None]:
+    """Step past a suggestion the learner said `no` to, once, in order."""
+    if not inputs.suppressed:
+        return action, reason, cites
+    seen = set()
+    current: str | None = action
+    while current is not None and current in inputs.suppressed and current not in seen:
+        seen.add(current)
+        current = _FALLBACK.get(current)
+        if current is not None:
+            cites = [cid for cid in (inputs.claims.get("retrieval_practice"),) if cid]
+            reason = "mastery_band_mid"
+    return current, reason, cites
+
+
 def _base(
     inputs: Inputs, *, now: datetime, decision_id: uuid.UUID, level: dict[str, object]
 ) -> dict[str, Any]:
-    return {
+    body: dict[str, Any] = {
         "decision_id": str(decision_id),
         "learner_id": inputs.learner_id,
         "skill": inputs.skill,
@@ -502,6 +732,13 @@ def _base(
         "issued_at": now.isoformat(),
         "expires_at": (now + timedelta(seconds=DECISION_TTL_SECONDS)).isoformat(),
     }
+    if inputs.profile == profiles.COGNITIVE_SUPPORT.name:
+        # ADR-001 §7: every response says what it is not. This is not a
+        # diagnosis, and the disclosure travels on the body rather than in a
+        # doc a host may never read.
+        body["profile"] = inputs.profile
+        body["not_a_diagnosis"] = True
+    return body
 
 
 def _served(
@@ -539,6 +776,10 @@ def _served(
             "current": _round(value),
             "direction": "harder" if value > TARGET_SUCCESS else "easier",
         }
+    strategy = profiles.strategy_for(action, inputs.profile)
+    if strategy is not None:
+        recommendation["strategy"] = strategy
+        recommendation["prompt_fading"] = True
     if action == "spaced_review":
         # No retention model at L1 (that is L2). The interval is the documented
         # default, cited to the spacing claim, and labelled as a default rather
@@ -653,6 +894,7 @@ def decide(
     reserve: Any = None,
     settle: Any = None,
     test_traffic: bool = False,
+    surface: str | None = None,
 ) -> Stored:
     """Serve or abstain, store the decision, and charge for exactly one of them.
 
@@ -685,7 +927,9 @@ def decide(
             )
         return Stored(body=stored.body, decision_id=stored.id, replayed=True, created=False)
 
-    inputs = snapshot(conn, tenant_id=tenant_id, learner_id=learner_id, skill=skill)
+    inputs = snapshot(
+        conn, tenant_id=tenant_id, learner_id=learner_id, skill=skill, surface=surface
+    )
     identifier = decision_id or uuid.uuid4()
     outcome = evaluate(inputs, now=now, decision_id=identifier)
 

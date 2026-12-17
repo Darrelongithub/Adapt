@@ -16,7 +16,7 @@
       "requested": "L1",
       "tier": "core",
       "entitlement_level": "L1",
-      "capability": "L1",
+      "capability": "L2",
       "validated": "L1",
       "served": "L1",
       "limited_by": null,

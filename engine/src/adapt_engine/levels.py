@@ -93,10 +93,14 @@ def tier_entitlement(tier: str) -> int:
         raise ValueError(f"unknown tier {tier!r}; expected one of {sorted(levels)}") from exc
 
 
-#: What this build can do, per construct, at M1: L1 mastery, next-item choice,
-#: spacing and worked examples. Versioned so "the code can do it" is a
-#: published claim, not a sentence in a standup.
-CAPABILITY_LEVEL: Final = 1
+#: What this build can do, per construct: L1 mastery, next-item choice, spacing
+#: and worked examples (M1), plus — from Phase 3 — resumable probes, the
+#: cross-domain factors and dimensions, PGLR spacing state, stuck detection and
+#: hypotheses. Versioned so "the code can do it" is a published claim, not a
+#: sentence in a standup. Bumped to 2 only after the code and its tests shipped
+#: (0021 and `test_l2.py`); `validation` stays 1 because no empirical gate has
+#: moved, so a Deep host is served L2 and `limited_by: "validation"`.
+CAPABILITY_LEVEL: Final = 2
 
 #: What the gates have earned at M1: G1 (deterministic replay), G2 (the guesser)
 #: and G3 (every recommendation cites a gated claim) all run in CI.

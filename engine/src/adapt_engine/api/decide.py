@@ -113,6 +113,7 @@ async def decide(
     settings: Annotated[Settings, Depends(get_settings)],
     idempotency_key: Annotated[str | None, Header(alias=IDEMPOTENCY_HEADER)] = None,
     x_adapt_test: Annotated[str | None, Header(alias="X-Adapt-Test")] = None,
+    adapt_surface: Annotated[str | None, Header(alias="Adapt-Surface")] = None,
 ) -> Response:
     """Serve one decision, or abstain with the reason and what would change it."""
     if idempotency_key is None or not 8 <= len(idempotency_key) <= 200:
@@ -129,6 +130,7 @@ async def decide(
         conn=conn,
         clock=clock,
         test_traffic=_test_traffic(x_adapt_test, settings),
+        surface=adapt_surface,
     )
 
 
@@ -162,6 +164,7 @@ async def _run(
     conn: Connection,
     clock: Clock,
     test_traffic: bool,
+    surface: str | None = None,
 ) -> Response:
     from fastapi.concurrency import run_in_threadpool
 
@@ -173,6 +176,7 @@ async def _run(
         conn=conn,
         clock=clock,
         test_traffic=test_traffic,
+        surface=surface,
     )
 
 
@@ -184,6 +188,7 @@ def _decide(
     conn: Connection,
     clock: Clock,
     test_traffic: bool,
+    surface: str | None = None,
 ) -> Response:
     if len(raw) > MAX_BODY_BYTES:
         raise AdaptError(
@@ -225,6 +230,7 @@ def _decide(
             reserve=credits.reserve,
             settle=credits.settle,
             test_traffic=test_traffic,
+            surface=surface,
         )
     except LookupError:
         raise _unknown(learner_id) from None

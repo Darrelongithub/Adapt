@@ -1,0 +1,65 @@
+{
+  "name": "11_abstain_suggestion_cap",
+  "why": "Layer 3 branch (0022): see DECISIONS \u00a729.",
+  "input": {
+    "suggestions_today": 3,
+    "max_suggestions_per_day": 3
+  },
+  "clock": "2026-11-18T09:00:00+00:00",
+  "decision_id": "00000000-0000-4000-8000-000000000001",
+  "expected": {
+    "decision_id": "00000000-0000-4000-8000-000000000001",
+    "learner_id": "learn-decide-0001",
+    "skill": "skill.fractions",
+    "level": {
+      "requested": "L1",
+      "tier": "core",
+      "entitlement_level": "L1",
+      "capability": "L2",
+      "validated": "L1",
+      "served": "L1",
+      "limited_by": null,
+      "since": "2026-11-18",
+      "validation_ref": "gates/g1_g3@1",
+      "profile": "adult_general"
+    },
+    "issued_at": "2026-11-18T09:00:00+00:00",
+    "expires_at": "2026-11-18T09:15:00+00:00",
+    "action": "abstain",
+    "abstain": true,
+    "reason": "suggestion_cap",
+    "reason_codes": [
+      "suggestion_cap"
+    ],
+    "needs": {
+      "cap": 3,
+      "used": 3,
+      "resumes_at": "next_local_day"
+    },
+    "contributing": [],
+    "estimates": [
+      {
+        "learner_id": "learn-decide-0001",
+        "skill": "skill.fractions",
+        "value": 0.5415,
+        "interval": {
+          "low": 0.3539,
+          "high": 0.7232,
+          "mass": 0.95
+        },
+        "estimator": "shrunk_rate",
+        "prior": {
+          "source": "cohort_prior",
+          "strength": 12,
+          "version": 1
+        },
+        "n": 20,
+        "entitlement_level": "L1",
+        "capability_level": "L2",
+        "validation_level": "L1",
+        "served": "L1",
+        "limited_by": null
+      }
+    ]
+  }
+}

@@ -40,6 +40,12 @@ ABSTENTION_REASONS: Final = (
     "consent_withheld",
     "data_quality",
     "unsupported_request",
+    # Added with Layer 3 (0022). `missing_requirements` is an accessibility
+    # refusal: the surface told us what it can render, and it is not enough.
+    # `suggestion_cap` is the profile's daily limit, so the engine cannot become
+    # a feed; both have their own fix and neither is a model weakness.
+    "missing_requirements",
+    "suggestion_cap",
 )
 
 #: The reason codes a served decision can carry.

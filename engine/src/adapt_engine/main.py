@@ -24,10 +24,12 @@ from adapt_engine.api.credits import router as credits_router
 from adapt_engine.api.decide import router as decide_router
 from adapt_engine.api.health import router as health_router
 from adapt_engine.api.keys import router as keys_router
+from adapt_engine.api.l2 import router as l2_router
 from adapt_engine.api.learners import router as learners_router
 from adapt_engine.api.mastery import router as mastery_router
 from adapt_engine.api.metrics import router as metrics_router
 from adapt_engine.api.observe import router as observe_router
+from adapt_engine.api.support import router as support_router
 from adapt_engine.auth.audit import AuthFailureAuditor
 from adapt_engine.auth.rate_limit import FailureLimiter, make_shared_window
 from adapt_engine.auth.touch import DEFAULT_FLUSH_INTERVAL_SECONDS as DEFAULT_FLUSH_INTERVAL
@@ -193,6 +195,8 @@ def create_app(
     app.include_router(credits_router)
     app.include_router(connections_router)
     app.include_router(consent_router)
+    app.include_router(l2_router)
+    app.include_router(support_router)
     _install_openapi(app)
     return app
 

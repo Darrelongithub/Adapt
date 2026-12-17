@@ -77,7 +77,9 @@ rather than drifting toward an abstention it cannot fix.
 it converts good performance into an accusation of inattention and abstains on exactly the learners
 progressing fastest. Severity is published once in the implementation and the gate is derived from it,
 so a new flag cannot silently start gating serving.
-| `unsupported_request` | a construct × level × profile combination that does not exist in any sense | correct the request |
+| `unsupported_request` | a construct × level × profile combination that does not exist in any sense, or every suggestion for the skill has been refused by the learner | correct the request, or wait for a new strategy |
+| `missing_requirements` | the surface declared it cannot render what the decision needs (`ADR-001` §4) | fix the surface declaration, or serve a simpler surface |
+| `suggestion_cap` | the profile's daily suggestion limit is used up (3 for `cognitive_support`; `adult_general` has none) | nothing to fix: the cap is a design constraint, and `needs.resumes_at` says when it lifts |
 
 Three further codes come from the axes in `ADR-002` and are **not** abstentions — they are reported as
 three separate series, because each has a different owner and a different fix:

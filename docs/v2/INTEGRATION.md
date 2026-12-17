@@ -282,11 +282,33 @@ hold the key at all:
 | `GET /v1/mastery?learner_id=` | host-facing | `read_model` | every construct with evidence for that learner |
 | `GET /v1/mastery/{skill}?learner_id=` | host-facing | `read_model` | one construct; may answer `200` with `insufficient_evidence` |
 | `GET /v1/credits/balance` | host-facing | `observe` | `granted = available + held + consumed + forfeited` |
+| `POST /v1/decide` | host-facing | `decide` | the decision; `Idempotency-Key` required; optional `Adapt-Surface` names a declared surface and the accessibility contract is checked before serving |
 | `POST /v1/observe/adapt` | host-facing | `observe` | the same batch envelope through a named adapter (§6A.1) |
 | `GET /v1/learners/{learner_id}/consent` | host-facing | `read_model` | every scope, including the ones never offered; expiry applied on read |
 | `POST /v1/learners/{learner_id}/consent` | host-facing | `admin` | one legal transition (`granted` \| `declined`) with the notice version it was given under |
 | `POST /v1/learners/{learner_id}/consent/withdraw` | host-facing | `admin` | one tap; records the withdrawal, deletes that learner's events and estimates, keeps the plan |
 | `DELETE /v1/learners/{learner_id}` | host-facing | `admin` | erasure; returns counts, because "deleted" without a receipt is a claim |
+| `POST /v1/probes/start` | host-facing | `observe` | 201; a deterministic session from `(learner, task, nonce)` — the same nonce resumes the same session and the same first item; requires `observe` consent |
+| `POST /v1/probes/{session_id}/trial` | host-facing | `observe` | one response; the first round is practice and is **unscored**, and the body says so (`scored`, `practice`) |
+| `GET /v1/learners/{learner_id}/factors` | host-facing | `read_model` | 8 cross-domain factors, each `{low, high}` with the `n` behind it — never a scalar |
+| `GET /v1/learners/{learner_id}/dimensions` | host-facing | `read_model` | the 8 dimensions as ranges; `calibration` is `null` until a predicted probability exists to score |
+| `GET /v1/learners/{learner_id}/hypotheses` | host-facing | `read_model` | statements in mechanism/context language; trait language is refused at write time |
+| `GET /v1/learners/{learner_id}/preferences` | host-facing | `read_model` | what the learner asked for; not joined into any estimate |
+| `PUT /v1/learners/{learner_id}/preferences` | host-facing | `observe` | unknown and model-shaped keys come back under `ignored` with a reason, never silently dropped |
+| `PUT /v1/skills/{skill}/prerequisites` | host-facing | `admin` | declares DAG edges; a cycle is `422` and names the path that would close it |
+| `GET /v1/learners/{learner_id}/profile` | host-facing | `read_model` | the measurement bundle; `adult_general` when no row exists, and `registered: false` says so |
+| `PUT /v1/learners/{learner_id}/profile` | host-facing | `admin` | `adult_general` or `cognitive_support`; a settings key naming an ability score, percentile, streak or countdown is `422` naming the key |
+| `GET /v1/surfaces/{surface_id}` | host-facing | `read_model` | the declared contract, or `404` — an undeclared surface is not assumed capable |
+| `PUT /v1/surfaces/{surface_id}` | host-facing | `admin` | the nine `ADR-001` §4 fields; unknown fields are `422`, not ignored |
+| `POST /v1/learners/{learner_id}/observations` | host-facing | `observe` + `cognitive_support` consent | one of the seven single-case outcomes, with phase and `assisted`; `iq` is `422` |
+| `GET /v1/learners/{learner_id}/observations` | host-facing | `read_model` | rows, with annotation counts; independence is computed from `assisted = false` |
+| `POST /v1/learners/{learner_id}/observations/{id}/annotations` | host-facing | `observe` | `contest`/`context`/`retraction` with a weight in `(0,1]`; deletion is not offered |
+| `POST /v1/decisions/{decision_id}/respond` | host-facing | `observe` | `accept`/`later` (+7d default)/`no` (suppresses the action for that skill)/`contest` (annotates and re-queues) |
+| `POST /v1/adaptations/{adaptation_id}/apply` | host-facing | `observe` | only an adaptation created by an `accept` can exist; applying twice is `409` |
+| `POST /v1/experiments/{experiment_id}/assign` | host-facing | `observe` | deterministic arm from `(experiment, learner)`; arm `b` is computed, never shown |
+| `POST /v1/experiments/{experiment_id}/checks` | host-facing | `observe` | one paired measurement per arm |
+| `GET /v1/metrics/experiments/{experiment_id}` | host-facing | `read_model` | both arms per metric with `n`; no p-value, because the sample cannot support one |
+| `GET /v1/metrics/support` | host-facing | `read_model` | responses, outcomes, annotations; refusals are a diagnostic of the suggestion |
 | `GET /v1/admin/metrics/abstention` | **control-plane** | `admin` | the abstention/served pair, both grains, with exclusions counted (§6D) |
 
 | `POST /v1/admin/credits/grants` | **control-plane** | `admin` | provisioning; `Idempotency-Key` required |

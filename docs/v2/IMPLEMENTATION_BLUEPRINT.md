@@ -311,6 +311,48 @@ phrases raise 422/`ValueError`; preferences never move factors/mastery/
 `evaluate()`; `levels.py` reports `capability = 2, validation = 1`
 (`limited_by = "validation"`).
 
+### Phase 3 progress log
+
+- **Migration `0021_l2_behavioural_model.py`** — 8 tables, `ENABLE` + `FORCE
+  ROW LEVEL SECURITY` and both `USING`/`WITH CHECK` on the tenant predicate.
+  Constraints that matter: `learner_factors_ordered` (`low >= 0`, `high <= 1`,
+  `low <= high`), `learner_dimensions_ordered` + `calibration`, `probe_sessions`
+  seed bound (`< 2^62`), `probe_trials UNIQUE(session_id, trial_index)`,
+  `skill_prerequisites_distinct/shape`, and `learner_hypotheses_no_trait_language`
+  — a `~*` CHECK on `(^|[^a-z])<phrase>([^a-z]|$)` alternation, because Postgres
+  has no `\m`/`\M`. No `INSERT`/`UPDATE`/`DELETE`; seed rows are Phase 4's job.
+- **Pure modules.** `spacing/pglr.py` (own Gaussian elimination — no numpy in
+  this image), `probes/{tasks,engine}.py` (6 tasks, 62-bit seeds, practice round,
+  8 scored trials, range factors), `patterns/detectors.py` (14 detectors, 8
+  dimension aggregators, `EARLY_SIGNAL_N = 8` floor),
+  `hypotheses/service.py` (18 banned phrases, prior α=1.5/β=3.5, lifecycle),
+  `decide/stuck.py` (dual z-scores, fixed cause order, fatigue first).
+- **`l2/service.py` + `api/l2.py`.** 8 routes, all consent-gated where they read
+  or write learner state; cycle detection is a DFS that returns the path it
+  would close. `learner_mastery` is read as `model_p` (the column's real name —
+  the first draft queried `value` and the dimensions route 500'd; caught by
+  `test_l2.py`).
+- **Stuck detection was wrong on the first pass.** `min(-z_accuracy, -z_latency)`
+  treats *slow* as good, so a slow, wrong learner never registered. The rule is
+  now "accuracy fell **and** latency moved, either way" — that is the shipped
+  behaviour and `test_stuck_*` pins it.
+- **`levels.py`** — `CAPABILITY_LEVEL = 2`, `VALIDATION_LEVEL` still 1. The 22
+  golden decision/mastery bodies were regenerated for the `L2` label (a served
+  field, not an estimator change).
+- **SDK.** `sdk/generate.py` gained `PUT` (it silently skipped the verb) and
+  chosen names for the 8 operations; both clients regenerated and `--check`
+  passes. `EXPECTED_METHODS` in `tests/test_sdk.py` extended.
+- **Tests.** `tests/test_l2.py` (34): PGLR clamp/target/determinism, probe
+  resume identity per task, practice unscored, factor ranges, detector floor,
+  prerequisite-gap needs a prerequisite, banned language at construction *and*
+  as a database CHECK, stuck axes/fatigue/order, the full HTTP lifecycle
+  (practice → 8 scored trials → completed → factors), nonce resume, consent 403,
+  cycle 422, preferences `ignored`, reversed range refused by the DB, spacing
+  round-trip. `make ci`: **886 passed**.
+- **Docs.** `INTEGRATION.md` §6A route table (+8 rows), `DECISIONS.md` §28,
+  `KNOWN_GAPS.md` §35 (calibration is `null`, priors are the probe's, no
+  scheduler, three inert detectors, no UI yet).
+
 ---
 
 ## Phase 4 — Layer 3: `cognitive_support`, a11y contracts, approval/contest & shadow A/B
@@ -352,6 +394,52 @@ exact missing fields at 0 credits; a cross-profile claim insert fails in the
 database; applying without `accept` fails; `Contest` down-weights without
 deleting and triggers hypothesis re-evaluation.
 
+### Phase 4 progress log
+
+- **Migration `0022_profiles_a11y_contestation.py`** — 8 tables, `ENABLE` +
+  `FORCE ROW LEVEL SECURITY`, both policies. The prohibitions are schema:
+  `adapt_settings_clean(jsonb)` (an `IMMUTABLE` predicate over
+  `jsonb_object_keys`) backs `learner_profiles_no_prohibited_keys`;
+  `approved_adaptations_accept_only` is a composite FK
+  `(tenant_id, response_id, response)` into `decision_responses`;
+  `observation_annotations_weight_range` is `weight > 0 AND weight <= 1`, so
+  down-weighting to nothing is not expressible. Cross-profile refusal is the
+  `(tenant_id, learner_id, profile)` FK on every learner-scoped table.
+- **Pure modules.** `profiles/registry.py` (2 profiles, 7 outcomes, 10
+  strategies, 5 prohibited strategies, 10 prohibited key stems, action→strategy
+  map), `accessibility/contract.py` (9 fields, 5 requirements, every missing
+  field reported, undeclared surfaces skipped), `experiments/shadow.py`
+  (HMAC arm, `n`-labelled metrics, no p-value).
+- **`evaluate()` gained three guards** in a documented order — unknown profile,
+  `cognitive_support` consent, surface contract — plus `suggestion_cap` and
+  suppression that falls through rather than abstaining. Two new reason codes
+  (`missing_requirements`, `suggestion_cap`) joined METRICS §1.3, with fixtures
+  and four new goldens (`10`–`13`, including a served `cognitive_support` body
+  carrying `strategy`, `profile` and `not_a_diagnosis`).
+- **`support/service.py` + `api/support.py`.** 13 routes: profile get/put,
+  surface get/put, observations write/read/annotate, respond, apply,
+  assign/check/metrics for experiments, and support metrics. `POST
+  /v1/probes/start` takes an optional `surface_id` and refuses before a session
+  row exists. `POST /v1/decide` reads `Adapt-Surface`.
+- **`support/service.py` was written against a `not_found` code that does not
+  exist** — the error registry refuses codes outside INTEGRATION §6 and returned
+  500 instead of 404. It now uses `learner_unknown`, the documented miss.
+- **Tests.** `tests/test_support.py` (25): prohibited key by name + the DB CHECK,
+  cross-profile FK, the contract's full missing list, an undeclared surface not
+  refused, declaration typing, deterministic arms using both sides, strategy in
+  a served support body, the whole HTTP path (accept→apply, apply-before-accept
+  404, `later` +7d, `no` suppression to `unsupported_request`, contest annotating
+  without deleting, unsupported surface 422 and zero reservations).
+  `make ci`: **911 passed**.
+- **SDK.** 13 new operations named in `NAMES`, 8 with `BODIES`; both clients
+  regenerated, `--check` green, `EXPECTED_METHODS` extended.
+- **Docs.** `INTEGRATION.md` §6A (+14 rows, `Adapt-Surface`), `METRICS.md` §1.3
+  (two codes with their fixes), `DECISIONS.md` §29, `KNOWN_GAPS.md` §36 (no UI,
+  no seeded strategy catalogue or claim subset, storage not statistics, contract
+  checked not audited).
+- **Deferred:** the reference UI controls (§Phase 6) — the routes and SDK are
+  the contract; the screen is not shipped, and KNOWN_GAPS says so.
+
 ---
 
 ## Phase 5 — Layer 2b: staged shadow ML, promotion gate & drift rollback
@@ -376,6 +464,36 @@ deleting and triggers hypothesis re-evaluation.
 candidate promotes; replay of a promoted-model decision is byte-identical;
 injected calibration drift triggers automatic rollback.
 
+### Phase 5 progress log
+
+- **Migration `0023_model_registry_shadow.py`** — `tenants.cross_tenant_training_opt_in`
+  (default **false**), `model_versions` (immutable description + gate report;
+  `status='active'` requires both), `shadow_predictions` (RLS, range CHECK),
+  `active_model_pointers` (nullable model id = deterministic baseline).
+- **`models/`** — `runtime.py` (feature-order contract, SHA-256 verify before
+  load, `sigmoid(w·x)` summed in declared order, lazy single-threaded ONNX),
+  `promotion_gate.py` (G1–G6 + `S1_adversarial` + `S2_replay`, SHA-256 bootstrap,
+  G4 fails when no groups are declared), `shadow_runner.py`
+  (register/load/predict/store/promote; promotion reads `promotable`),
+  `drift.py` (window measure, atomic rollback, `audit_log` receipt).
+- **The `ml` extra is optional.** The candidate path is dependency-free; the
+  first draft of the gate assumed numpy and was rewritten as a rank-based AUC
+  with its own bootstrap, which is also why `test_the_bootstrap_uses_no_random_number_generator`
+  exists.
+- **Tests.** `tests/test_models.py` (14): feature-order refusal, tampered
+  artifact, order-independent prediction, a flat candidate rejected with a ΔAUC
+  interval crossing 0, a real gain promoting, G4 failing without groups, unknown
+  construct, bootstrap determinism, AUC/ECE definitions, shadow stored and never
+  served, active-without-report refused by the CHECK, pointer promotion, 1,000-row
+  byte-identical replay, and drift rollback to `NULL` with one audit row.
+  `make ci`: **925 passed**.
+- **Docs.** `DECISIONS.md` §30, `KNOWN_GAPS.md` §37 (no trained model ships, no
+  ONNX artifact in the repo, promotion is exercised on synthetic rows).
+
+**Not shipped, deliberately:** no trained model and no ONNX artifact are in the
+repository. The gate, registry, shadow store and rollback are the deliverable;
+a candidate needs data this build does not have.
+
 ---
 
 ## Phase 6 — SDKs, console, full verification & pilot validation
@@ -383,3 +501,25 @@ injected calibration drift triggers automatic rollback.
 SDK regeneration (`python sdk/generate.py`, `--check`), console screens for the
 new surfaces, the full `make ci` gate on Python 3.12 + PostgreSQL 16 + Redis,
 and the pilot validation that is allowed to move the `validation` axis.
+
+### Phase 6 progress log
+
+- **SDKs.** Regenerated after every phase; `python sdk/generate.py --check` is
+  green and is part of the gate. 49 operations in both clients, including the 13
+  Layer 3 routes and `PUT` (which the generator had been silently skipping).
+- **Full gate.** `PYTHON=.venv/bin/python ./scripts/ci.sh
+  --allow-unsupported-python` on Python 3.11.2 (this sandbox) — **925 passed**,
+  ruff and mypy clean, migrations `0001`–`0023` up/down/up on a clean database.
+  CI runs the same script on 3.12 without the flag.
+- **Levels.** `capability = 2`, `validation = 1`, `VALIDATION_REF =
+  "gates/g1_g3@1"`. The capability axis moved twice because code and tests moved;
+  the validation axis did not move at all, because no learner outcome exists.
+- **Pilot.** `docs/v2/PILOT.md` is new: G1–G6 with the data each needs, the five
+  prerequisites (DPIA, co-design, AT audit, institutional partner, human in the
+  loop), a pre-registered analysis, and the five findings that would **fail** the
+  pilot — written before the data so it cannot be reinterpreted after.
+- **Console.** Not extended in this pass; `KNOWN_GAPS` §38 gives the reason (the
+  traceability gate needs three coordinated changes per panel) and what closes it.
+- **Known gaps.** §34–§38 now cover: the keyword-only semantic adapter and absent
+  audio path, Layer 2a's uncalibrated numbers, Layer 3's missing UI/statistics,
+  the model registry shipping without a model, and the console.

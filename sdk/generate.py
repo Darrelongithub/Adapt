@@ -59,6 +59,30 @@ NAMES = {
     "withdraw_consent": "withdraw_consent",
     "observe_adapt_v1_observe_adapt_post": "observe_adapt",
     "erase_learner": "erase_learner",
+    # Layer 2a. These routes declare pydantic bodies, so the document carries
+    # their shapes; only the names have to be chosen.
+    "start_probe": "start_probe",
+    "probe_trial": "probe_trial",
+    "learners_factors": "learners_factors",
+    "learners_dimensions": "learners_dimensions",
+    "learners_hypotheses": "learners_hypotheses",
+    "get_preferences": "get_preferences",
+    "put_preferences": "put_preferences",
+    "put_prerequisites": "put_prerequisites",
+    # Layer 3 (0022): the profile, the surface, the answer, the contest.
+    "get_profile": "get_profile",
+    "put_profile": "put_profile",
+    "get_surface": "get_surface",
+    "put_surface": "put_surface",
+    "record_observation": "record_observation",
+    "list_observations": "list_observations",
+    "annotate_observation": "annotate_observation",
+    "respond_to_decision": "respond_to_decision",
+    "apply_adaptation": "apply_adaptation",
+    "assign_experiment": "assign_experiment",
+    "record_check": "record_check",
+    "experiment_metrics": "experiment_metrics",
+    "support_metrics": "support_metrics",
 }
 
 #: The engine's OpenAPI document describes **no request bodies**: the routes read
@@ -136,7 +160,7 @@ def operations(document: dict[str, Any]) -> list[dict[str, Any]]:
         if path in SKIP_PATHS or path.startswith(CONTROL_PLANE_PREFIXES):
             continue
         for method, operation in sorted(item.items()):
-            if method not in {"get", "post", "patch", "delete"}:
+            if method not in {"get", "post", "put", "patch", "delete"}:
                 continue
             found.append(
                 {
@@ -398,7 +422,7 @@ def python_method(operation: dict[str, Any]) -> str:
     if operation["body"]:
         doc += [
             "",
-            "Body (INTEGRATION §6A; the OpenAPI document declares no requestBody):",
+            "Body (example; INTEGRATION §6A documents every field):",
             json.dumps(operation["body"]["example"]),
         ]
 

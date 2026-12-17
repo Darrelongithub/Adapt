@@ -1,0 +1,43 @@
+{
+  "name": "12_abstain_cognitive_support_consent",
+  "why": "Layer 3 branch (0022): see DECISIONS \u00a729.",
+  "input": {
+    "profile": "cognitive_support",
+    "trials": 20,
+    "correct": 14
+  },
+  "clock": "2026-11-18T09:00:00+00:00",
+  "decision_id": "00000000-0000-4000-8000-000000000001",
+  "expected": {
+    "decision_id": "00000000-0000-4000-8000-000000000001",
+    "learner_id": "learn-decide-0001",
+    "skill": "skill.fractions",
+    "level": {
+      "requested": "L1",
+      "tier": "core",
+      "entitlement_level": "L1",
+      "capability": "L2",
+      "validated": "L1",
+      "served": "L1",
+      "limited_by": null,
+      "since": "2026-11-18",
+      "validation_ref": "gates/g1_g3@1",
+      "profile": "adult_general"
+    },
+    "issued_at": "2026-11-18T09:00:00+00:00",
+    "expires_at": "2026-11-18T09:15:00+00:00",
+    "profile": "cognitive_support",
+    "not_a_diagnosis": true,
+    "action": "abstain",
+    "abstain": true,
+    "reason": "consent_withheld",
+    "reason_codes": [
+      "consent_withheld"
+    ],
+    "needs": {
+      "consent": "cognitive_support"
+    },
+    "contributing": [],
+    "estimates": []
+  }
+}

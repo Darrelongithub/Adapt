@@ -89,6 +89,16 @@ export class Client {
   }
 }
 
+  /** Apply */
+  async applyAdaptation(
+    adaptation_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/adaptations/${adaptation_id}/apply`, {
+      ...options,
+    });
+  }
+
   /** Get Balance */
   async creditsBalance(
     options: Omit<RequestOptions, "body" | "params"> = {},
@@ -115,6 +125,36 @@ export class Client {
     options: Omit<RequestOptions, "body" | "params"> = {},
   ): Promise<any> {
     return this.request("POST", `/v1/decisions/${decision_id}/replay`, {
+      ...options,
+    });
+  }
+
+  /** Respond */
+  async respondToDecision(
+    decision_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/decisions/${decision_id}/respond`, {
+      ...options,
+    });
+  }
+
+  /** Assign */
+  async assignExperiment(
+    experiment_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/experiments/${experiment_id}/assign`, {
+      ...options,
+    });
+  }
+
+  /** Record Check */
+  async recordCheck(
+    experiment_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/experiments/${experiment_id}/checks`, {
       ...options,
     });
   }
@@ -193,6 +233,107 @@ export class Client {
     });
   }
 
+  /** Read Dimensions */
+  async learnersDimensions(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("GET", `/v1/learners/${learner_id}/dimensions`, {
+      ...options,
+    });
+  }
+
+  /** Read Factors */
+  async learnersFactors(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("GET", `/v1/learners/${learner_id}/factors`, {
+      ...options,
+    });
+  }
+
+  /** Read Hypotheses */
+  async learnersHypotheses(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("GET", `/v1/learners/${learner_id}/hypotheses`, {
+      ...options,
+    });
+  }
+
+  /** Read Observations */
+  async listObservations(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("GET", `/v1/learners/${learner_id}/observations`, {
+      ...options,
+    });
+  }
+
+  /** Write Observation */
+  async recordObservation(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/learners/${learner_id}/observations`, {
+      ...options,
+    });
+  }
+
+  /** Write Annotation */
+  async annotateObservation(
+    learner_id: string,
+    observation_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/learners/${learner_id}/observations/${observation_id}/annotations`, {
+      ...options,
+    });
+  }
+
+  /** Read Preferences */
+  async getPreferences(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("GET", `/v1/learners/${learner_id}/preferences`, {
+      ...options,
+    });
+  }
+
+  /** Write Preferences */
+  async putPreferences(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("PUT", `/v1/learners/${learner_id}/preferences`, {
+      ...options,
+    });
+  }
+
+  /** Read Profile */
+  async getProfile(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("GET", `/v1/learners/${learner_id}/profile`, {
+      ...options,
+    });
+  }
+
+  /** Write Profile */
+  async putProfile(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("PUT", `/v1/learners/${learner_id}/profile`, {
+      ...options,
+    });
+  }
+
   /** Mastery Snapshot */
   async mastery(
     learner_id: string,
@@ -216,6 +357,25 @@ export class Client {
     });
   }
 
+  /** Read Experiment */
+  async experimentMetrics(
+    experiment_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("GET", `/v1/metrics/experiments/${experiment_id}`, {
+      ...options,
+    });
+  }
+
+  /** Read Metrics */
+  async supportMetrics(
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("GET", `/v1/metrics/support`, {
+      ...options,
+    });
+  }
+
   /** Observe */
   async observe(
     body: Json,
@@ -234,6 +394,55 @@ export class Client {
   ): Promise<any> {
     return this.request("POST", `/v1/observe/adapt`, {
       body,
+      ...options,
+    });
+  }
+
+  /** Start Probe */
+  async startProbe(
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/probes/start`, {
+      ...options,
+    });
+  }
+
+  /** Submit Trial */
+  async probeTrial(
+    session_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/probes/${session_id}/trial`, {
+      ...options,
+    });
+  }
+
+  /** Write Prerequisites */
+  async putPrerequisites(
+    skill: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("PUT", `/v1/skills/${skill}/prerequisites`, {
+      ...options,
+    });
+  }
+
+  /** Read Surface */
+  async getSurface(
+    surface_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("GET", `/v1/surfaces/${surface_id}`, {
+      ...options,
+    });
+  }
+
+  /** Write Surface */
+  async putSurface(
+    surface_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("PUT", `/v1/surfaces/${surface_id}`, {
       ...options,
     });
   }
