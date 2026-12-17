@@ -48,13 +48,17 @@ EXPECTED_METHODS = [
     "create_learner",
     "credits_balance",
     "decide",
+    "erase_learner",
+    "get_consent",
     "learner",
     "learners",
     "mastery",
     "mastery_for",
     "observe",
+    "record_consent",
     "replay",
     "whoami",
+    "withdraw_consent",
 ]
 
 

@@ -196,6 +196,19 @@ def _ingest(
             events=events,
             now=now,
         )
+    except service.ConsentRequired as exc:
+        learners = exc.learners
+        first = sorted(learners)[0]
+        raise _refuse(
+            "not_entitled",
+            (
+                f"learner {first} has not granted observe consent "
+                f"(state: {learners[first]}); nothing was stored and no quota was "
+                "spent. Record consent with POST /v1/learners/{{learner_id}}/consent."
+            ),
+            403,
+            details={"consent": "observe", "learners": learners},
+        ) from exc
     except service.IdempotencyConflict as exc:
         raise _refuse(
             "conflict",

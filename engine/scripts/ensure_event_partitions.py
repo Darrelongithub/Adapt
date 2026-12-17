@@ -94,8 +94,37 @@ def ensure_partitions(
                     f" USING ({predicate}) WITH CHECK ({predicate})"
                 )
             )
+            _apply_consent_gate(conn, name)
             created.append(name)
     return created
+
+
+CONSENT_GATE = """
+    EXISTS (
+        SELECT 1
+          FROM learner_consent_current c
+         WHERE c.tenant_id  = tenant_id
+           AND c.learner_id = learner_id
+           AND c.scope      = 'observe'
+           AND c.state      = 'granted'
+           AND (c.expires_at IS NULL OR c.expires_at > now())
+    )
+"""
+
+
+def _apply_consent_gate(conn: Connection, partition: str) -> None:
+    """Copy 0019's restrictive INSERT policy onto a freshly created partition.
+
+    A policy on the parent is not consulted for a write aimed at a child, so a
+    partition made by this script after 0019 would otherwise be the one table in
+    the set without the consent gate. `name` is generated above, never input.
+    """
+    conn.execute(
+        text(
+            f"CREATE POLICY consent_required ON {partition}"
+            f" AS RESTRICTIVE FOR INSERT WITH CHECK ({CONSENT_GATE})"
+        )
+    )
 
 
 def default_partition_rows(engine: Engine) -> int:

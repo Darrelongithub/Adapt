@@ -50,6 +50,9 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+  "consent_gate: exercise the 0019 consent gate without the test helper",
+]
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.ruff]

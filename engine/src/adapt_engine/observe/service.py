@@ -67,6 +67,20 @@ class IdempotencyConflict(Exception):
     """The same key with a different body: a client bug, not a retry."""
 
 
+class ConsentRequired(Exception):
+    """One or more learners in the batch have not granted `observe` consent.
+
+    The database would refuse the insert anyway (0019's restrictive policy).
+    Raising here first means the host gets a documented 403 naming the learner
+    and the state, instead of a 500 from a row-level security violation, and it
+    means no quota is spent discovering it.
+    """
+
+    def __init__(self, learners: dict[str, str]) -> None:
+        super().__init__("consent required for observe")
+        self.learners = learners
+
+
 @dataclass(frozen=True)
 class StoredBatch:
     """Result of an ingest call, whether fresh or replayed."""
@@ -74,6 +88,42 @@ class StoredBatch:
     response: BatchResponse
     batch_id: uuid.UUID
     replayed: bool
+
+
+def missing_observe_consent(
+    conn: Connection, *, tenant_id: uuid.UUID, learner_ids: list[str]
+) -> dict[str, str]:
+    """Which of these learners have no live `observe` grant, and in what state.
+
+    One query for the batch. A learner with no row is `not_offered`; a grant
+    whose `expires_at` has passed is `expired` even if no sweep has written the
+    transition row, because the policy compares against `now()`.
+    """
+    rows = conn.execute(
+        text(
+            """
+            SELECT learner_id,
+                   state,
+                   (expires_at IS NOT NULL AND expires_at <= now()) AS expired
+              FROM learner_consent_current
+             WHERE tenant_id = :tenant_id
+               AND scope = 'observe'
+               AND learner_id = ANY(:learners)
+            """
+        ),
+        {"tenant_id": tenant_id, "learners": learner_ids},
+    ).all()
+    known = {str(row.learner_id): row for row in rows}
+    missing: dict[str, str] = {}
+    for learner_id in learner_ids:
+        row = known.get(learner_id)
+        if row is None:
+            missing[learner_id] = "not_offered"
+        elif bool(row.expired):
+            missing[learner_id] = "expired"
+        elif str(row.state) != "granted":
+            missing[learner_id] = str(row.state)
+    return missing
 
 
 def month_start(now: datetime) -> datetime:
@@ -341,6 +391,15 @@ def ingest(
     # the batch that stored it has committed, and the lock is what orders the
     # two batches.
     lock_batch_sessions(conn, connection_id=connection_id, events=events)
+
+    if events:
+        missing = missing_observe_consent(
+            conn,
+            tenant_id=tenant_id,
+            learner_ids=sorted({event.learner_id for event in events}),
+        )
+        if missing:
+            raise ConsentRequired(missing)
 
     keys = [key for key in (event.dedupe_key for event in events) if key is not None]
     already = existing_event_keys(conn, keys) if keys else set()

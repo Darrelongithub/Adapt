@@ -139,12 +139,56 @@ export class Client {
     });
   }
 
+  /** Erase Learner */
+  async eraseLearner(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("DELETE", `/v1/learners/${learner_id}`, {
+      ...options,
+    });
+  }
+
   /** Get Learner */
   async learner(
     learner_id: string,
     options: Omit<RequestOptions, "body" | "params"> = {},
   ): Promise<any> {
     return this.request("GET", `/v1/learners/${learner_id}`, {
+      ...options,
+    });
+  }
+
+  /** Read Consent */
+  async getConsent(
+    learner_id: string,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("GET", `/v1/learners/${learner_id}/consent`, {
+      ...options,
+    });
+  }
+
+  /** Record Consent */
+  async recordConsent(
+    learner_id: string,
+    body: Json,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/learners/${learner_id}/consent`, {
+      body,
+      ...options,
+    });
+  }
+
+  /** Withdraw Consent */
+  async withdrawConsent(
+    learner_id: string,
+    body: Json,
+    options: Omit<RequestOptions, "body" | "params"> = {},
+  ): Promise<any> {
+    return this.request("POST", `/v1/learners/${learner_id}/consent/withdraw`, {
+      body,
       ...options,
     });
   }

@@ -86,6 +86,11 @@ class Inputs:
     recent: tuple[bool, ...]
     flagged_share: float
     claims: dict[str, str | None]
+    #: The learner's effective `observe` consent at snapshot time. Defaults to
+    #: `granted` so a decision stored before 0019 replays unchanged; a stored
+    #: decision is evidence of what was true when it was served, and rewriting
+    #: its inputs would be rewriting the evidence.
+    consent: str = "granted"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -101,6 +106,7 @@ class Inputs:
             "recent": list(self.recent),
             "flagged_share": self.flagged_share,
             "claims": dict(sorted(self.claims.items())),
+            "consent": self.consent,
         }
 
     @classmethod
@@ -118,6 +124,7 @@ class Inputs:
             recent=tuple(bool(value) for value in raw["recent"]),
             flagged_share=float(raw["flagged_share"]),
             claims={str(k): (None if v is None else str(v)) for k, v in raw["claims"].items()},
+            consent=str(raw.get("consent", "granted")),
         )
 
 
@@ -150,9 +157,15 @@ def snapshot(
         ),
         {"tenant_id": tenant_id, "learner_id": learner_id, "skill": skill},
     ).one_or_none()
-    if row is None:
+    consent_state = _consent_state(conn, tenant_id=tenant_id, learner_id=learner_id)
+    if row is None and consent_state not in ("declined", "withdrawn", "expired"):
+        # `granted` without evidence is a learner we have never seen answer;
+        # `not_offered` is one we have never seen at all. Both are the M1 404.
         raise LookupError(learner_id)
-
+    # A learner who declined or withdrew may have no evidence left — withdrawal
+    # deletes it. Reporting `learner_unknown` for them would be a lie about what
+    # the engine knows, so the snapshot is built with zero trials and `evaluate`
+    # abstains `consent_withheld` before the evidence floor.
     prior: Prior = prior_for(conn, tenant_id=tenant_id, skill=skill)
     # First use on a tenant seeds the claim set. A migration cannot INSERT (the
     # repo rule is schema-only), and a tenant that has never run a job must not
@@ -169,15 +182,16 @@ def snapshot(
         learner_id=learner_id,
         skill=skill,
         tier=tier_of(conn, tenant_id),
-        trials=int(row.trials),
-        correct=int(row.correct),
-        model_p=float(row.model_p),
-        prior_version=int(row.prior_version) or prior.version,
+        trials=0 if row is None else int(row.trials),
+        correct=0 if row is None else int(row.correct),
+        model_p=0.5 if row is None else float(row.model_p),
+        prior_version=prior.version if row is None else int(row.prior_version) or prior.version,
         prior_source=prior.source,
         params=prior.params,
         recent=tuple(recent),
         flagged_share=flagged,
         claims=cite,
+        consent=consent_state,
     )
 
 
@@ -207,6 +221,34 @@ def _recent_answers(
         },
     ).all()
     return [bool(row.correct) for row in reversed(rows)]
+
+
+def _consent_state(conn: Connection, *, tenant_id: uuid.UUID, learner_id: str) -> str:
+    """The learner's effective `observe` consent, read the way the gate reads it.
+
+    Expiry is applied against `now()` in SQL, not against a Python clock, so the
+    decision and the row-level gate cannot disagree about whether a grant is
+    live. Absence is `not_offered`, which the guard treats exactly like
+    `declined` — the reason code is where they differ.
+    """
+    row = conn.execute(
+        text(
+            """
+            SELECT state,
+                   (expires_at IS NOT NULL AND expires_at <= now()) AS expired
+              FROM learner_consent_current
+             WHERE tenant_id = :tenant_id
+               AND learner_id = :learner_id
+               AND scope = 'observe'
+            """
+        ),
+        {"tenant_id": tenant_id, "learner_id": learner_id},
+    ).one_or_none()
+    if row is None:
+        return "not_offered"
+    if bool(row.expired):
+        return "expired"
+    return str(row.state)
 
 
 def _flagged_share(conn: Connection, *, tenant_id: uuid.UUID, learner_id: str, skill: str) -> float:
@@ -268,7 +310,26 @@ def evaluate(
             needs={"level_required": "L1"},
         )
 
-    # 2. The evidence floor — the same one mastery serves, read from the same
+    # 2. Consent, before evidence. A learner who has not agreed to be observed
+    #    is not owed an opinion computed from observations we should not hold —
+    #    even an abstention says "we have looked at you and drawn a conclusion".
+    #    Declined, expired and never-offered all abstain; the state is in `needs`
+    #    so a host can send the learner to the consent screen rather than to the
+    #    practice session. No estimate is included even when the snapshot has
+    #    enough trials to produce one: publishing a proficiency number for a
+    #    learner who withheld consent would contradict the reason for abstaining.
+    if inputs.consent != "granted":
+        return _abstain(
+            inputs,
+            now=now,
+            decision_id=decision_id,
+            level=level,
+            series=None,
+            reason="consent_withheld",
+            needs={"consent": "observe"},
+        )
+
+    # 3. The evidence floor — the same one mastery serves, read from the same
     #    module, so the two endpoints cannot disagree about when a number exists.
     if inputs.trials < MIN_TRIALS:
         return _abstain(
@@ -281,7 +342,7 @@ def evaluate(
             needs={"trials": MIN_TRIALS - inputs.trials},
         )
 
-    # 3. Validity: if enough of the recent trials look like the instrument's
+    # 4. Validity: if enough of the recent trials look like the instrument's
     #    fault, the honest answer is to fix the instrument.
     if inputs.flagged_share > MAX_FLAGGED_SHARE:
         return _abstain(
@@ -314,7 +375,7 @@ def evaluate(
             needs={"trials": _trials_to_width(inputs, threshold=MAX_INTERVAL_WIDTH)},
         )
 
-    # 4. Contradiction: a confident estimate and a run of answers pointing the
+    # 5. Contradiction: a confident estimate and a run of answers pointing the
     #    other way. Neither is wrong; they disagree, and acting on either would
     #    be acting on half the evidence.
     if _contradicts(estimate.value, inputs.recent):
@@ -329,7 +390,7 @@ def evaluate(
             contributing=["low_confidence"] if width > MAX_INTERVAL_WIDTH / 2 else [],
         )
 
-    # 5. Choose an action, and cite it or abstain trying.
+    # 6. Choose an action, and cite it or abstain trying.
     action, reason, cites = _choose(estimate.value, inputs)
     if cites is None:
         return _abstain(
@@ -510,7 +571,7 @@ def _abstain(
     now: datetime,
     decision_id: uuid.UUID,
     level: dict[str, object],
-    series: dict[str, object],
+    series: dict[str, object] | None,
     reason: str,
     needs: dict[str, object],
     contributing: list[str] | None = None,
@@ -524,7 +585,7 @@ def _abstain(
         "reason_codes": [reason, *(contributing or [])],
         "needs": needs,
         "contributing": contributing or [],
-        "estimates": [] if inputs.trials < MIN_TRIALS else [series],
+        "estimates": [] if series is None or inputs.trials < MIN_TRIALS else [series],
     }
     if flag_evidence is not None:
         body["flag_evidence"] = flag_evidence

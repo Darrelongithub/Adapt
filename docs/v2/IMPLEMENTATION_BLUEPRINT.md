@@ -183,6 +183,42 @@ fails without `granted` consent; withdrawal deletes events/derived state and
 keeps `learning_plans`; golden `09_abstain_consent_withheld.json` passes and
 writes zero `credit_ledger` rows.
 
+### Phase 1 progress log
+
+**Done in this pass** (`make ci` green: 821 passed, ruff/format/mypy strict
+clean, contract guard and migration round-trip green).
+
+* `0019_consent_and_erasure.py` — `learner_consents` (append-only, six scopes,
+  five states, `notice_version`, `notice_text_sha256`, `comprehension_check`,
+  nominee fields), `learner_consent_current` (trigger-maintained projection),
+  `learning_plans`, `consent_invalidated_at` on `decisions`, a **restrictive
+  INSERT policy** on `learning_events` copied onto every existing partition,
+  and two `SECURITY DEFINER` functions (`adapt_withdraw_observe`,
+  `adapt_erase_learner`) with explicit tenant predicates. Schema-only.
+* `scripts/ensure_event_partitions.py` copies the same policy onto partitions it
+  creates, so the gate does not decay month by month.
+* `consent/service.py` + `api/consent.py` — `GET|POST /v1/learners/{id}/consent`,
+  `POST .../consent/withdraw`, `DELETE /v1/learners/{id}`; legal transitions
+  only; expiry applied (and recorded as `system_expiry`) on read; erasure
+  returns counts.
+* `observe/service.py` — `missing_observe_consent` one query per batch, raising
+  `ConsentRequired` **before** quota; the route answers `403 not_entitled` with
+  `details.consent` / `details.learners`.
+* `decide/service.py` — `Inputs.consent` (default `granted`, so pre-0019
+  snapshots replay byte-identically), `consent_withheld` as the second ordered
+  guard with `needs.consent` and no estimate; golden `09`.
+* Test support: an autouse fixture grants synthetic consent at ingest, switched
+  off by `@pytest.mark.consent_gate`; `tests/test_consent.py` (16 tests) runs
+  with it off, including a raw SQL insert the policy refuses.
+* Docs: `INTEGRATION.md` §6 (the 403 and its `details`), §6A (four routes and the
+  "consent is a gate" note), `PRIVACY.md` §10.4, `KNOWN_GAPS.md` §22 closed +
+  §33 new, `DECISIONS.md` §26, regenerated SDKs (four new methods).
+
+**Residuals:** no consent UI (the host renders it), no scheduled expiry sweep
+(on-read only), supporter flow owed, `cognitive_support` scope recorded but not
+yet enforced (Phase 4), and the mandatory-consent upgrade has not been rehearsed
+against an M1-shaped tenant (`KNOWN_GAPS` §33).
+
 ---
 
 ## Phase 2 — Layer 1: universal behavioural events & pluggable input adapters

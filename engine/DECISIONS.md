@@ -1689,3 +1689,91 @@ referencing a Pydantic model that is registered in `components.schemas`, and
 `tests/test_openapi_bodies.py` asserts the documented event fields are *exactly*
 `ALLOWED_FIELDS`. The models are documentation; `parse_event` remains the
 enforcement, and the error code stays `payload_invalid {field}`.
+
+## 26. Consent is a row, a policy and a deletion — not a boolean (0019)
+
+Claims 1, 2, 14 and 17 stop being design notes when the schema can no longer
+store an event without a grant. Four decisions carry that sentence.
+
+### 26.1 A consent transition is a row; the projection is derived
+
+`learner_consents` is append-only: `granted` is never updated to `withdrawn`, a
+second row records the withdrawal. "What did this learner agree to, in what
+wording, and when did it change" is then answerable without trusting the current
+row, which is what an audit actually asks. The cost is a read of the latest row,
+so a trigger maintains `learner_consent_current` as a primary-key lookup for the
+policy and for `decide`.
+
+Why not a state column with an audit table beside it: two writers, two truths,
+and the one the policy reads is the one that drifts.
+
+`comprehension_check` is recorded and **never gates**. A score is evidence about
+the explanation, not a licence to refuse a tap; denying consent because the
+learner did not pass a quiz would be a dark pattern with a test asserting it
+works. A supporter may be named in `nominee_supporter_id`, and
+`supporter_scope` records what they may not do: `consent.record` refuses any
+actor other than the learner, so a third party cannot grant or withdraw. The
+support flow is owed (§KNOWN_GAPS §22), not half-built.
+
+### 26.2 The gate is a RESTRICTIVE policy, on the parent *and* every partition
+
+`learning_events` already has a permissive tenant policy. 0019 adds
+`consent_required` **AS RESTRICTIVE FOR INSERT**, so it narrows rather than
+replaces: an insert must satisfy the tenant predicate *and* find a live granted
+`observe` row. Partitions carry their own policies — a policy on the parent is
+not consulted for a write aimed at a child — so both the migration (for existing
+partitions) and `scripts/ensure_event_partitions.py` (for future ones) copy the
+same body onto every child. That duplication is the price of partitioning, and
+it is asserted by the raw-insert test rather than trusted.
+
+The policy expression refers to columns unqualified (`c.tenant_id = tenant_id`).
+Qualifying with `learning_events.` works on the parent and fails on a child,
+because inside a child policy the row variable is the child.
+
+`observe.ingest` checks first, in one query for the batch, and raises
+`ConsentRequired` before quota is touched. The API turns that into
+**`403 not_entitled`** with `details.consent` and `details.learners`, not a new
+error code: the vocabulary is `INTEGRATION.md` §6's, and a consent refusal is
+what `not_entitled` already means. A `500` from a row-level security violation
+would have been the alternative, and it would have taught hosts to retry.
+
+### 26.3 Withdrawal deletes; the plan survives
+
+One tap, no reason, no grace period. `adapt_withdraw_observe` deletes the
+learner's events and mastery rows and marks prior decisions
+`consent_invalidated_at` — marked, not rewritten, because the decision log is
+append-only and the audit has to see that advice was served and then invalidated.
+`learning_plans` is a separate table precisely so withdrawal can take the
+observation and leave the plan: a learner who stops being observed keeps what
+they are working through. Erasure (`adapt_erase_learner`) deletes that too, and
+returns counts: `{"events_deleted": 2, "plans_deleted": 1, ...}`. A deletion that
+silently matched zero rows must not look like one that worked.
+
+Both functions are `SECURITY DEFINER` (the app has no DELETE privilege on
+`learning_events`) and both keep explicit `tenant_id = p_tenant` predicates,
+because FORCE RLS applies to the owner too. They take the tenant as an argument
+rather than reading `adapt.tenant_id`: a definer function that trusts a
+session variable is a confused deputy.
+
+### 26.4 `decide` gains a guard, and keeps M1's 404
+
+`consent_withheld` is the **second** ordered guard, before the evidence floor,
+and it carries no estimate even when the snapshot has enough trials for one:
+publishing a proficiency number for a learner who withheld consent contradicts
+the reason for abstaining. The snapshot therefore defaults `consent` to
+`granted`, so a pre-0019 decision replays byte-identically — its inputs are the
+evidence, and rewriting them would be rewriting the evidence.
+
+A learner with a recorded `declined`/`expired`/`withdrawn` abstains; a learner
+with **no consent record at all** is still `404 learner_unknown`, which is M1's
+contract and the truthful answer. The distinction is the reason a withdrawal
+does not start returning 404 for a learner the engine knows perfectly well.
+
+### 26.5 Test support is explicit, and the gate is tested without it
+
+The suite writes synthetic consent at ingest (an autouse fixture wrapping
+`observe.ingest`), because re-stating consent setup in every test about flags and
+quotas would bury their subject. That helper is switched off by
+`@pytest.mark.consent_gate`, and `tests/test_consent.py` runs under it: the 403,
+the raw SQL insert that the policy refuses, withdrawal, erasure, expiry and the
+cross-tenant read are all tested against the real gate.

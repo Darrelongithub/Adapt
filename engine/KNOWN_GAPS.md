@@ -5,11 +5,13 @@ environment it claims to be for. They are listed rather than implied: an
 unverified acceptance line that nobody wrote down becomes a false claim in a
 month.
 
-Last updated: M1 hardening (0018). Six gaps closed in this pass: §2b, §2c,
-§2d, §2e, §31, and the *implementation* half of §3/§6 (a shared limiter exists
-and is tested against a fake; no live Redis has answered yet). §1a has a worker
-now but still no real receiver; §2 and §3 remain open on verification, not on
-code.
+Last updated: consent and erasure (0019). §22 is closed: the consent store
+exists, the database refuses an event without a granted `observe`, and
+`consent_withheld` is reachable. §18's erasure half is closed in code —
+withdrawal and `DELETE /v1/learners/{id}` delete events, mastery, decisions and
+replays — with the residuals listed in that section. §32 is new: the upgrade
+that makes consent mandatory is a breaking change for any host that was
+ingesting under M1.
 
 ## Standing gaps at a glance
 
@@ -34,6 +36,7 @@ has never been reachable.
 | **The metering corpus is one seed**: 176/24 is an arithmetic check, not a distribution | increment 5 | quoting it as a product metric would overstate it | §27 |
 | **Five metric series are `null`**: refusals, errors and the three axes have no store | increment 6 | a dashboard will show "unmeasured" where a buyer expects 0 | §28 |
 | **`abstention_polling` is calibrated on one fixture**: the baseline is a median, the threshold is 5× by contract | increment 6 | a tenant with uniformly high retries never alerts, and a real polling host in a quiet tenant is invisible | §28 |
+| **Consent is now mandatory for ingest (0019)**: an upgrading host that records no consent gets `403 not_entitled` | Phase 1 | a pilot upgrade that reads the changelog as additive stops ingesting | §33 |
 
 ## 1a. Webhook delivery has a worker, and still has never left the process
 
@@ -391,8 +394,12 @@ rather than by this suite, the adversarial constructs are the tests to show.
   (and, from increment 4, `decisions`) **must join the erasure path** in
   increment 7 when DSR lands: the same transaction that erases the learner's
   encrypted fields deletes these rows, and the deletion receipt counts them.
-  Until then a per-learner state row survives an erasure request, which is
-  exactly what a DSR audit looks for. Recorded here rather than assumed.
+  **Closed in 0019**: `adapt_erase_learner` deletes the learner's decisions,
+  replays, events, mastery rows, plans and consents in one `SECURITY DEFINER`
+  call and returns counts. Residual: `audit_log` rows about the learner's
+  requests survive (the log is append-only by design, and a DSR receipt that
+  could be edited is not a receipt), and `observe_batches` / usage counters are
+  connection-scoped rather than learner-scoped.
 * "Deep adds cross-cohort mastery modelling" (ADR-002 §tiers) is not enforced
   anywhere: all four current scopes map to `core`, and the refit is an operator
   script rather than a tiered endpoint (DECISIONS §19.7). A tenant cannot buy or
@@ -434,14 +441,36 @@ a green run afterwards. It is recorded here with its date and test name so that 
 a pattern rather than a surprise. If it recurs, the first thing to capture is the full teardown
 traceback (`pytest -x -q --tb=long`) and whether `pgserver` logged a shutdown timeout.
 
-## 22. `consent_withheld` is in the vocabulary and cannot be served
+## 22. ~~`consent_withheld` is in the vocabulary and cannot be served~~ — closed by 0019
 
-`METRICS.md` §1.3 lists six abstention reasons. `decide` v1 can reach five; the
-sixth, `consent_withheld`, needs a consent store that does not exist yet (the
-scope is in `PRIVACY.md` §5 and lands with the console). It is in the closed
-vocabulary so that adding it later is a store, not a new word — and it is *not*
-simulated with a flag nothing can set, because a reason code nobody can trigger
-is indistinguishable from a reason code that does not work.
+`METRICS.md` §1.3 lists six abstention reasons. All six are now reachable. The
+consent store is `learner_consents` (append-only, six scopes, five states) with a
+trigger-maintained projection `learner_consent_current`; `learning_events`
+carries a **restrictive INSERT policy** requiring an active granted `observe`
+row, on the parent and on every partition; `POST /v1/decide` reads the same
+projection and abstains `consent_withheld` as its second ordered guard, before
+the evidence floor, with no estimate attached. The golden
+`tests/golden/decisions/09_abstain_consent_withheld.json` is that body.
+
+Residuals, recorded rather than hidden:
+
+* **The supporter/nominee fields exist and nothing supports a supporter.** A
+  supporter may be named (`nominee_supporter_id`, `supporter_scope`) and the
+  service refuses any non-learner actor outright. The flow for a learner who
+  needs help to give consent is owed; recording a supporter without one is
+  deliberately not the same thing.
+* **`cognitive_support` and `shadow_experiment` scopes are recorded but gate
+  nothing**, because the features they gate do not exist yet (Phases 4 and 5).
+  `observe` and `semantic_extract` (reserved) are the only enforced ones.
+* **Expiry is applied on read, not by a sweep.** `GET .../consent` writes the
+  `system_expiry` transition when it notices a lapse, and the policy compares
+  `expires_at` against `now()` regardless — but a tenant that never reads and
+  never ingests has a stale projection row until someone does. A periodic
+  `adapt worker consents` is owed.
+* **`observe_batches` survives erasure.** It holds a response body (counts, not
+  events) keyed to a batch, not to a learner, so there is nothing per-learner to
+  delete; the same is true of `connection_event_usage`. Both count against a
+  connection, not a person.
 
 ## 23. ~~`straight_line` flags a genuine run of correct answers, and `decide` then abstains~~ — closed by increment 5
 
@@ -710,3 +739,23 @@ next* request — `403 connection_paused` for a paused connection, `401 unauthor
 for a revoked one. The sweep that closed it also found four more routes with the
 same window (`decide`, `replay`, `observe`, `learners`), all fixed; `DECISIONS.md`
 §24.6 has the table, including the one route that did not need changing and why.
+
+## 33. Consent is mandatory for ingest, and that is a breaking upgrade
+
+0019 adds a restrictive policy to `learning_events`: no event without an active
+granted `observe` consent. That is the feature, and it is also a migration hazard.
+A host that upgrades from M1 and changes nothing stops ingesting, with `403
+not_entitled` and `details.learners` naming the learner and the state
+(`not_offered`). Nothing has been through that upgrade yet — not a pilot, not a
+rehearsal against a copy of a real tenant.
+
+**What closes it:** a rehearsal on a database restored from an M1-shaped tenant:
+migrate, observe (expect the 403), record consent, observe again (expect 202),
+then withdraw and read the decision (expect `consent_withheld` rather than
+`learner_unknown`). Until then the release note is the only thing standing
+between an operator and a silent ingest outage.
+
+Related and equally unexercised: there is **no consent screen**. The route
+records a decision the host's UI collected; nothing in this repository renders
+the notice, and `CONSENT_COGNITIVE.md` §text-rules is a requirement on that UI,
+not a check the engine performs.

@@ -52,6 +52,12 @@ NAMES = {
     "get_learner_v1_learners__learner_id__get": "learner",
     "create_learner_v1_learners_post": "create_learner",
     "whoami_v1_whoami_get": "whoami",
+    # Explicit `operation_id`s on the consent routes: these names are the SDK's
+    # public surface, so they are chosen rather than derived from the path.
+    "get_consent": "get_consent",
+    "record_consent": "record_consent",
+    "withdraw_consent": "withdraw_consent",
+    "erase_learner": "erase_learner",
 }
 
 #: The engine's OpenAPI document describes **no request bodies**: the routes read
@@ -83,6 +89,25 @@ BODIES = {
     "create_learner": {
         "fields": [("learner_id", "str"), ("date_of_birth", "str")],
         "example": {"learner_id": "learn-0001", "date_of_birth": "1994-03-02"},
+    },
+    "record_consent": {
+        "fields": [
+            ("scope", "str"),
+            ("state", "str"),
+            ("notice_version", "str"),
+            ("notice_text", "str | None"),
+            ("expires_at", "str | None"),
+        ],
+        "example": {
+            "scope": "observe",
+            "state": "granted",
+            "notice_version": "notice-2026-11",
+            "notice_text": "We record your practice answers to adapt the next question.",
+        },
+    },
+    "withdraw_consent": {
+        "fields": [("scope", "str")],
+        "example": {"scope": "observe"},
     },
 }
 

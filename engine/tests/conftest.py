@@ -172,6 +172,59 @@ def _apply_sabotage(db: pg.Database) -> None:
         owner.dispose()
 
 
+@pytest.fixture(autouse=True)
+def _synthetic_consent(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Grant `observe` consent for synthetic learners at ingest.
+
+    Since 0019 the database refuses a learning event without an active granted
+    consent, which is the point. Re-stating that setup in dozens of tests that
+    are about flags, quotas or decisions would bury their subject, so this
+    fixture writes the consent row for whatever learners a batch mentions.
+
+    It is test support, not a production path: the gate itself is exercised with
+    the helper switched off (`@pytest.mark.consent_gate`) in
+    `tests/test_consent.py`, including a direct SQL insert that must fail.
+    """
+    if request.node.get_closest_marker("consent_gate"):
+        yield
+        return
+
+    from sqlalchemy import text as sql_text
+
+    from adapt_engine.observe import service as observe_service
+
+    original = observe_service.ingest
+
+    def ingest(conn, *, tenant_id, connection_id, idempotency_key, body_hash, events, now):
+        for learner_id in sorted({event.learner_id for event in events}):
+            conn.execute(
+                sql_text(
+                    """
+                    INSERT INTO learner_consents
+                        (tenant_id, learner_id, scope, state, notice_version,
+                         actor_kind, created_at)
+                    VALUES (:tenant_id, :learner_id, 'observe', 'granted',
+                            'test-notice-v1', 'learner', :now)
+                    """
+                ),
+                {"tenant_id": tenant_id, "learner_id": learner_id, "now": now},
+            )
+        return original(
+            conn,
+            tenant_id=tenant_id,
+            connection_id=connection_id,
+            idempotency_key=idempotency_key,
+            body_hash=body_hash,
+            events=events,
+            now=now,
+        )
+
+    monkeypatch.setattr(observe_service, "ingest", ingest)
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _sabotaged(database: pg.Database) -> Iterator[None]:
     if not SABOTAGE:

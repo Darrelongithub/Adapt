@@ -185,5 +185,9 @@ reassurance.
 3. Retention defaults — 24 months for events is a starting position, not a decision.
 4. ~~Whether `cognitive_support` requires explicit consent~~ — **yes, and separately**: `CONSENT_COGNITIVE.md`
    specifies the grant object, the five states, withdrawal, the text rules, and what must exist before
-   the profile ships. It also notes that `consent_withheld` is currently an unreachable reason code,
-   because there is no consent store — the document is the requirement that creates it.
+   the profile ships. The store exists as of migration `0019` (`learner_consents`, append-only, six
+   scopes), the database refuses `learning_events` without a granted `observe`, and
+   `consent_withheld` is a reachable abstention. Still owed from that document: the `cognitive_support`
+   scope is recorded but not yet enforced anywhere, because the profile it gates does not exist yet
+   (Phase 4), and the nominee/supporter fields are recorded with a service that refuses a supporter
+   actor rather than a flow that supports one.

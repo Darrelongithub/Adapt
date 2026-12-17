@@ -208,6 +208,7 @@ can act on them without parsing English out of `message`:
 |---|---|---|---|
 | `quota_exhausted` | `resets_at` | RFC 3339 | when the allowance resets; also sent as `X-Adapt-Resets-At` |
 | `not_entitled` | `tier_required` | `core` \| `plus` \| `deep` | the lowest tier that unlocks it |
+| `not_entitled` | `consent`, `learners` | string, object | the missing scope, and each learner's consent state (`not_offered` \| `declined` \| `expired` \| `withdrawn`) |
 | `payload_invalid` | `field` | string | the offending field, e.g. `events[1].learner_email` |
 | `rate_limited` | `retry_after` | integer seconds | mirrors the header, for clients that cannot read headers |
 | `not_capable` | `capability` | string | which capability is not built |
@@ -222,6 +223,11 @@ Three rules that follow from the table and are not negotiable:
   does not get to learn which part of a key was wrong. Scope failures are 403 `not_entitled`.
 * **403 has two codes and the caller must choose.** A bare `403` means `not_entitled`; a paused
   connection is `connection_paused` and must be raised explicitly. Never infer one from the other.
+* **A learner who has not granted `observe` consent is `403 not_entitled`**, with
+  `details.consent: "observe"` and `details.learners` naming each state. It is not a `422` (the request
+  is well formed) and not a `404` (the learner may be perfectly well known). Nothing is stored and no
+  quota is spent, so the refusal is free — retrying it unchanged is pointless, and the fix is a consent
+  call, not a backoff.
 * **404 has two codes and the caller must choose.** Framework route-miss is `route_unknown`; a
   domain lookup that found no such learner is `learner_unknown`. Answering "register the learner first"
   to a typo'd URL is a support ticket waiting to happen.
@@ -276,6 +282,10 @@ hold the key at all:
 | `GET /v1/mastery?learner_id=` | host-facing | `read_model` | every construct with evidence for that learner |
 | `GET /v1/mastery/{skill}?learner_id=` | host-facing | `read_model` | one construct; may answer `200` with `insufficient_evidence` |
 | `GET /v1/credits/balance` | host-facing | `observe` | `granted = available + held + consumed + forfeited` |
+| `GET /v1/learners/{learner_id}/consent` | host-facing | `read_model` | every scope, including the ones never offered; expiry applied on read |
+| `POST /v1/learners/{learner_id}/consent` | host-facing | `admin` | one legal transition (`granted` \| `declined`) with the notice version it was given under |
+| `POST /v1/learners/{learner_id}/consent/withdraw` | host-facing | `admin` | one tap; records the withdrawal, deletes that learner's events and estimates, keeps the plan |
+| `DELETE /v1/learners/{learner_id}` | host-facing | `admin` | erasure; returns counts, because "deleted" without a receipt is a claim |
 | `GET /v1/admin/metrics/abstention` | **control-plane** | `admin` | the abstention/served pair, both grains, with exclusions counted (§6D) |
 
 | `POST /v1/admin/credits/grants` | **control-plane** | `admin` | provisioning; `Idempotency-Key` required |
@@ -288,6 +298,15 @@ hold the key at all:
 | `DELETE /v1/admin/connections/{id}` | **control-plane** | `admin` | revoke, terminal; idempotent; un-revoking is `409 conflict` |
 | `GET /v1/admin/connections/{id}/deliveries` | **control-plane** | `admin` | the delivery log — attempts, status, no bodies |
 | `GET /console` | **console** | none | a static page, not part of the API contract: it asks for an admin key and reads four endpoints with it. No server-side data access, so no key on the server |
+
+**Consent is a gate, on the storage path.** Since migration `0019`, `learning_events` carries a
+restrictive row-level policy: an insert is refused unless an active, granted `observe` row exists for
+that learner. The API checks first so the host gets the 403 above instead of a database error, but the
+policy is the guarantee — a backfill or a maintenance tool that bypasses the service is refused too.
+`POST /v1/learners/{id}/consent` is therefore **not optional setup**: a host that upgrades and does not
+record consent stops being able to ingest, deliberately. `POST /v1/decide` then abstains with
+`consent_withheld` for a learner whose recorded state is `declined`, `expired` or `withdrawn`; a learner
+the engine has no record of at all is still `404 learner_unknown`.
 
 **One asymmetry, deliberate and temporary:** `POST /v1/decide` and `POST /v1/decisions/{id}/replay`
 disagree about their own noun — the collection is `decisions`, the action is `decide`. Both appear in the

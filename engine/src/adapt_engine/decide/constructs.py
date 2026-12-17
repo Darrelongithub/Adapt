@@ -30,8 +30,9 @@ CONSTRUCTS: Final = (
     "interleaving",
 )
 
-#: `METRICS.md` §1.3, in the doc's order. Five are reachable in `decide` v1;
-#: `consent_withheld` needs a consent store, which does not exist yet.
+#: `METRICS.md` §1.3, in the doc's order. All six are reachable: the sixth
+#: (`consent_withheld`) became reachable with the consent store in 0019 and is
+#: the second ordered guard, before any evidence is weighed.
 ABSTENTION_REASONS: Final = (
     "insufficient_evidence",
     "low_confidence",

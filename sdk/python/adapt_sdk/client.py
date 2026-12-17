@@ -170,6 +170,18 @@ class Client:
             idempotency_key=idempotency_key,
         )
 
+    def erase_learner(
+        self,
+        learner_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Erase Learner"""
+        return self.request(
+            "DELETE",
+            f"/v1/learners/{learner_id}",
+            idempotency_key=idempotency_key,
+        )
+
     def learner(
         self,
         learner_id: str,
@@ -178,6 +190,52 @@ class Client:
         return self.request(
             "GET",
             f"/v1/learners/{learner_id}",
+        )
+
+    def get_consent(
+        self,
+        learner_id: str,
+    ) -> Any:
+        """Read Consent"""
+        return self.request(
+            "GET",
+            f"/v1/learners/{learner_id}/consent",
+        )
+
+    def record_consent(
+        self,
+        learner_id: str,
+        body: dict[str, Any],
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Record Consent
+
+        Body (INTEGRATION §6A; the OpenAPI document declares no requestBody):
+        {"scope": "observe", "state": "granted", "notice_version": "notice-2026-11", "notice_text": "We record your practice answers to adapt the next question."}
+        """
+        return self.request(
+            "POST",
+            f"/v1/learners/{learner_id}/consent",
+            body=body,
+            idempotency_key=idempotency_key,
+        )
+
+    def withdraw_consent(
+        self,
+        learner_id: str,
+        body: dict[str, Any],
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Withdraw Consent
+
+        Body (INTEGRATION §6A; the OpenAPI document declares no requestBody):
+        {"scope": "observe"}
+        """
+        return self.request(
+            "POST",
+            f"/v1/learners/{learner_id}/consent/withdraw",
+            body=body,
+            idempotency_key=idempotency_key,
         )
 
     def mastery(

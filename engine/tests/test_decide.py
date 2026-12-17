@@ -125,8 +125,8 @@ def test_an_abstention_has_no_value_field_and_names_its_need() -> None:
     assert "recommendations" not in body
 
 
-def test_the_five_reachable_reasons_each_have_a_fixture() -> None:
-    """METRICS §1.3 names six codes; five are reachable in `decide` v1."""
+def test_the_six_reachable_reasons_each_have_a_fixture() -> None:
+    """METRICS §1.3 names six codes; 0019 made the sixth reachable."""
     fixtures = {
         # below the floor
         "insufficient_evidence": _inputs(trials=5, correct=4),
@@ -138,15 +138,16 @@ def test_the_five_reachable_reasons_each_have_a_fixture() -> None:
         "data_quality": _inputs(flagged_share=0.6),
         # nothing to cite
         "unsupported_request": _inputs(claims={}),
+        # the learner has not agreed to be observed (withdrawn, declined or
+        # never offered all land here)
+        "consent_withheld": _inputs(consent="withdrawn", trials=20, correct=14),
     }
     for reason, inputs in fixtures.items():
         body = _outcome(inputs).body
         assert body["abstain"] is True, reason
         assert body["reason"] == reason, (reason, body["reason"])
         assert body["reason_codes"][0] == reason
-    # The sixth is documented as unreachable and must not be quietly faked.
-    assert "consent_withheld" in ABSTENTION_REASONS
-    assert "consent_withheld" not in fixtures
+    assert set(fixtures) == set(ABSTENTION_REASONS)
 
 
 def test_the_actions_follow_the_band() -> None:
