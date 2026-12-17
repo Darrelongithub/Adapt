@@ -50,7 +50,7 @@
     },
     "n": 16,
     "entitlement_level": "L1",
-    "capability_level": "L1",
+    "capability_level": "L2",
     "validation_level": "L1",
     "served": "L1",
     "limited_by": null

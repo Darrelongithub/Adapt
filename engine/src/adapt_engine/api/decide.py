@@ -46,6 +46,21 @@ IDEMPOTENCY_HEADER = "Idempotency-Key"
 MAX_BODY_BYTES = 8 * 1024
 FIELDS = {"learner_id", "skill"}
 
+#: OpenAPI's view of the body. The route still parses the raw bytes — a replay
+#: has to hash exactly what arrived — so the schema is attached rather than
+#: inferred from a typed parameter.
+DECIDE_REQUEST_BODY = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {"$ref": "#/components/schemas/DecideRequestIn"},
+                "example": {"learner_id": "learn-synthetic-001", "skill": "skill.fractions"},
+            }
+        },
+    }
+}
+
 
 def _body_response(body: dict[str, Any], *, headers: dict[str, str]) -> Response:
     """Serialise a decision body canonically, so a replay is byte-identical.
@@ -87,7 +102,7 @@ def _unknown(learner_id: str) -> AdaptError:
     "/decide",
     status_code=status.HTTP_200_OK,
     dependencies=[Depends(require_scope("decide"))],
-    openapi_extra=security_requirement("decide"),
+    openapi_extra={**security_requirement("decide"), **DECIDE_REQUEST_BODY},
     response_model=None,
 )
 async def decide(
@@ -98,6 +113,7 @@ async def decide(
     settings: Annotated[Settings, Depends(get_settings)],
     idempotency_key: Annotated[str | None, Header(alias=IDEMPOTENCY_HEADER)] = None,
     x_adapt_test: Annotated[str | None, Header(alias="X-Adapt-Test")] = None,
+    adapt_surface: Annotated[str | None, Header(alias="Adapt-Surface")] = None,
 ) -> Response:
     """Serve one decision, or abstain with the reason and what would change it."""
     if idempotency_key is None or not 8 <= len(idempotency_key) <= 200:
@@ -114,6 +130,7 @@ async def decide(
         conn=conn,
         clock=clock,
         test_traffic=_test_traffic(x_adapt_test, settings),
+        surface=adapt_surface,
     )
 
 
@@ -147,6 +164,7 @@ async def _run(
     conn: Connection,
     clock: Clock,
     test_traffic: bool,
+    surface: str | None = None,
 ) -> Response:
     from fastapi.concurrency import run_in_threadpool
 
@@ -158,6 +176,7 @@ async def _run(
         conn=conn,
         clock=clock,
         test_traffic=test_traffic,
+        surface=surface,
     )
 
 
@@ -169,6 +188,7 @@ def _decide(
     conn: Connection,
     clock: Clock,
     test_traffic: bool,
+    surface: str | None = None,
 ) -> Response:
     if len(raw) > MAX_BODY_BYTES:
         raise AdaptError(
@@ -210,6 +230,7 @@ def _decide(
             reserve=credits.reserve,
             settle=credits.settle,
             test_traffic=test_traffic,
+            surface=surface,
         )
     except LookupError:
         raise _unknown(learner_id) from None

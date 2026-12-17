@@ -125,8 +125,8 @@ def test_an_abstention_has_no_value_field_and_names_its_need() -> None:
     assert "recommendations" not in body
 
 
-def test_the_five_reachable_reasons_each_have_a_fixture() -> None:
-    """METRICS §1.3 names six codes; five are reachable in `decide` v1."""
+def test_every_reachable_reason_has_a_fixture() -> None:
+    """METRICS §1.3 names the codes; 0019 and 0022 made the last three reachable."""
     fixtures = {
         # below the floor
         "insufficient_evidence": _inputs(trials=5, correct=4),
@@ -138,15 +138,31 @@ def test_the_five_reachable_reasons_each_have_a_fixture() -> None:
         "data_quality": _inputs(flagged_share=0.6),
         # nothing to cite
         "unsupported_request": _inputs(claims={}),
+        # the learner has not agreed to be observed (withdrawn, declined or
+        # never offered all land here)
+        "consent_withheld": _inputs(consent="withdrawn", trials=20, correct=14),
+        # the surface declared it cannot render what the decision needs
+        "missing_requirements": _inputs(
+            surface={
+                "surface_id": "tiny-switch.v1",
+                "capabilities": {
+                    "response_modes": ["switch"],
+                    "reading_level": 2,
+                    "max_targets_per_screen": 3,
+                    "time_limit_adjustable": True,
+                    "resumable": True,
+                },
+            }
+        ),
+        # the profile's daily limit has been used
+        "suggestion_cap": _inputs(suggestions_today=3, max_suggestions_per_day=3),
     }
     for reason, inputs in fixtures.items():
         body = _outcome(inputs).body
         assert body["abstain"] is True, reason
         assert body["reason"] == reason, (reason, body["reason"])
         assert body["reason_codes"][0] == reason
-    # The sixth is documented as unreachable and must not be quietly faked.
-    assert "consent_withheld" in ABSTENTION_REASONS
-    assert "consent_withheld" not in fixtures
+    assert set(fixtures) == set(ABSTENTION_REASONS)
 
 
 def test_the_actions_follow_the_band() -> None:
@@ -221,6 +237,38 @@ GOLDEN_CASES: list[dict[str, object]] = [
         "inputs": {"trials": 20, "correct": 14, "recent": (False, False, False)},
     },
     {"name": "08_abstain_data_quality", "inputs": {"flagged_share": 0.6}},
+    {
+        "name": "10_abstain_missing_requirements",
+        "inputs": {
+            "surface": {
+                "surface_id": "tiny-switch.v1",
+                "capabilities": {
+                    "response_modes": ["switch"],
+                    "reading_level": 2,
+                    "max_targets_per_screen": 3,
+                    "time_limit_adjustable": True,
+                    "resumable": True,
+                },
+            }
+        },
+    },
+    {
+        "name": "11_abstain_suggestion_cap",
+        "inputs": {"suggestions_today": 3, "max_suggestions_per_day": 3},
+    },
+    {
+        "name": "12_abstain_cognitive_support_consent",
+        "inputs": {"profile": "cognitive_support", "trials": 20, "correct": 14},
+    },
+    {
+        "name": "13_served_cognitive_support",
+        "inputs": {
+            "profile": "cognitive_support",
+            "consent_cognitive_support": "granted",
+            "trials": 20,
+            "correct": 12,
+        },
+    },
 ]
 
 
@@ -229,7 +277,7 @@ def _golden_outcome(case: dict[str, object]) -> dict[str, object]:
 
 
 def test_golden_decisions_match() -> None:
-    """G1 for `decide`: eight bodies, byte-for-byte, from frozen inputs."""
+    """G1 for `decide`: every body, byte-for-byte, from frozen inputs."""
     for case in GOLDEN_CASES:
         path = GOLDEN / f"{case['name']}.json"
         assert path.exists(), f"missing golden {path}"
@@ -247,7 +295,16 @@ def test_the_golden_set_covers_every_action_and_reachable_reason() -> None:
         "low_confidence",
         "conflicting_signals",
         "data_quality",
+        "missing_requirements",
+        "suggestion_cap",
+        "consent_withheld",
     }
+    # Layer 3's served branch: the support profile names its procedure and says
+    # it is not a diagnosis.
+    served = bodies["13_served_cognitive_support"]
+    assert served["recommendations"][0]["strategy"] == "least_prompts"
+    assert served["not_a_diagnosis"] is True
+    assert served["profile"] == "cognitive_support"
     assert all(b["action"] in ACTIONS for b in bodies.values())
 
 
@@ -816,3 +873,45 @@ def test_a_decision_row_is_immutable_and_replays_are_appended(
     assert replays == 3
     assert decision_rows == 1
     assert "permission denied" in str(caught.value).lower()
+
+
+def test_declared_tab_hidden_above_the_share_gate_abstains_for_data_quality(
+    client: TestClient, connection
+) -> None:
+    """The sixth flag now reaches the decision gate end to end.
+
+    Seven of twenty trials declared `tab_hidden` is a 0.35 share, above the
+    0.30 gate. The engine must say the instrument is the problem — and must not
+    bill for saying it.
+    """
+    learner = f"learn-hidden-{uuid.uuid4().hex[:6]}"
+    events = []
+    for index in range(20):
+        events.append(
+            {
+                "learner_id": learner,
+                "skill": "skill.fractions",
+                "item_id": f"i-hidden-{index:03d}",
+                "correct": index % 3 != 0,
+                "ts": (NOW - timedelta(minutes=40 - index)).isoformat(),
+                "seq": index,
+                "session_id": "s-hidden",
+                "tab_hidden": index < 7,
+            }
+        )
+    observed = client.post(
+        "/v1/observe",
+        json={"events": events},
+        headers={**_auth(connection), "Idempotency-Key": f"batch-{uuid.uuid4().hex}"},
+    )
+    assert observed.status_code == 202, observed.text
+    assert observed.json()["flags"]["tab_hidden"] == 7
+
+    resp = _decide(client, connection, learner)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["abstain"] is True
+    assert body["reason"] == "data_quality"
+    assert "tab_hidden" in body["flag_evidence"]["counted"]
+    assert body["flag_evidence"]["uninformative_share"] >= 0.3
+    assert resp.headers["x-adapt-billed"] == "0"

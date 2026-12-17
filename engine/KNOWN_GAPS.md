@@ -5,9 +5,13 @@ environment it claims to be for. They are listed rather than implied: an
 unverified acceptance line that nobody wrote down becomes a false claim in a
 month.
 
-Last updated: M1 increment 6 (abstention metrics). §23 and the `decision_unknown`
-half of §24 are closed; §25-§27 record what the flag fixes and the metering proof
-leave open; §28 records what the metrics endpoint cannot count and why.
+Last updated: consent and erasure (0019). §22 is closed: the consent store
+exists, the database refuses an event without a granted `observe`, and
+`consent_withheld` is reachable. §18's erasure half is closed in code —
+withdrawal and `DELETE /v1/learners/{id}` delete events, mastery, decisions and
+replays — with the residuals listed in that section. §32 is new: the upgrade
+that makes consent mandatory is a breaking change for any host that was
+ingesting under M1.
 
 ## Standing gaps at a glance
 
@@ -24,21 +28,18 @@ has never been reachable.
 | **Data-key rotation unsupported**: one data key per tenant, no version history | increment 5 | a single tenant's key cannot be rotated without orphaning rows | §14 |
 | **Console screens owed**: credit usage, ledger listing, key management, learner inspector, failure review | increment 4 | operators work from `psql` and a CLI | §8, §9, §11 |
 | **Per-process limiter** and in-memory auth cache: nothing is shared | increment 3 | two replicas allow twice the failures | §6 |
-| **Webhooks have never reached a real receiver**: the transport is exercised against a fake | increment 1 (M1) | TLS, DNS, a receiver's real behaviour, and a proxy in the way are unverified | §1 |
-| **Nothing schedules the dispatcher**: `run(now=...)` is called by tests, not by a worker | increment 1 (M1) | deliveries sit pending until a worker exists | §1 |
+| **Webhooks have never reached a real receiver**: the transport and the worker are exercised against a fake | increment 1 (M1) | TLS, DNS, a receiver's real behaviour, and a proxy in the way are unverified | §1, §1a |
 | **Webhook delivery is off by default** (`ADAPT_WEBHOOK_DELIVERY`) | increment 1 (M1) | turning it on is the untested path | §1 |
-| **`tab_hidden` cannot be set**: the event allowlist has no visibility channel, so one documented flag never fires | increment 2 (M1) | a flag the docs name is silently always false | §2b |
-| **Event duplicates are refused in code, not by a constraint**: a partitioned table cannot carry a global unique index | increment 2 (M1) | two concurrent batches could insert the same `(learner, session, seq)` | §2c |
-| **Nothing schedules `ensure_event_partitions.py`**: partitions are created 24 months ahead by the migration | increment 2 (M1) | after the window, events land in the default partition and lose pruning | §2d |
-| **Observe stores events; nothing reads them back yet** | increment 2 (M1) | 400k rows are accumulated unverified until increment 3 consumes them | §2e |
 | **The 400k-event load test ran on a dev PostgreSQL**, not the image or a tuned server | increment 2 (M1) | the µs/event figure is relative, not a capacity plan | §2f |
 | **Metering is proved for `decide` only**: `predict` and `probe` are priced and do not exist | increment 5 | a new route could bill without an empty-ledger test | §26 |
 | **Credit exhaustion under load is untested**: nothing has run a tenant to zero | increment 5 | the `402` before the reservation, and the fairness codes under concurrency, are unverified | §26 |
 | **The metering corpus is one seed**: 176/24 is an arithmetic check, not a distribution | increment 5 | quoting it as a product metric would overstate it | §27 |
 | **Five metric series are `null`**: refusals, errors and the three axes have no store | increment 6 | a dashboard will show "unmeasured" where a buyer expects 0 | §28 |
 | **`abstention_polling` is calibrated on one fixture**: the baseline is a median, the threshold is 5× by contract | increment 6 | a tenant with uniformly high retries never alerts, and a real polling host in a quiet tenant is invisible | §28 |
+| **Consent is now mandatory for ingest (0019)**: an upgrading host that records no consent gets `403 not_entitled` | Phase 1 | a pilot upgrade that reads the changelog as additive stops ingesting | §33 |
+| **`transient_semantic` is a keyword map**, not a model, and audio is unimplemented | Phase 2 | a host reading "semantic extraction" expects meaning; it gets twelve fixed descriptors and a digest | §34 |
 
-## 1a. Webhook delivery has never left the process
+## 1a. Webhook delivery has a worker, and still has never left the process
 
 **What is claimed:** a webhook reaches the customer's endpoint, signed with
 Standard Webhooks, retried five times.
@@ -49,80 +50,72 @@ a fake transport that counts calls and returns a chosen status. No DNS lookup,
 no TLS handshake and no real receiver has ever been involved, because
 `ADAPT_WEBHOOK_DELIVERY` defaults to `disabled` and this sandbox has no egress.
 
-**What closes it:** a receiver under our control (the sandbox demo in increment
-7 can host one), one real 2xx, one real 500, and one timeout — with the
-`webhook-*` headers captured and verified.
+**What closes it:** a receiver under our control, one real 2xx, one real 500,
+and one timeout — with the `webhook-*` headers captured and verified.
 
-**Also open:** nothing calls `Dispatcher.run` on a schedule yet. It is a method
-that takes `now`, which is what makes the retry schedule testable; a worker that
-calls it every few seconds is later work, and until it exists a delivery stays
-`pending`.
+**What 0018 added:** `webhooks/worker.py` plus `adapt worker webhooks` and a
+compose service. The worker reads `webhook_due` (an id-and-time catalogue kept
+in step by a trigger, because `webhook_deliveries` is FORCEd RLS and a
+cross-tenant read there is the thing RLS exists to refuse), opens each tenant's
+transaction, and calls `Dispatcher.run` inside it. Tests drive the loop against
+a fake transport, including the fifth-attempt exhaustion and the reschedule.
+What they cannot prove is a real TLS handshake, a real DNS answer, or a real
+receiver's behaviour — that is still gap §1.
 
-## 2b. `tab_hidden` is in the vocabulary and cannot be recorded
+## 2b. ~~`tab_hidden` is in the vocabulary and cannot be recorded~~ — closed by 0018
 
-**What is claimed:** MEASUREMENT §4 lists six validity flags, including
-`tab_hidden` ("the document was not visible mid-trial").
+The event allowlist carries an optional `tab_hidden: bool`, `flags.apply_flags`
+emits the flag when a host reports it, and a test drives seven of twenty
+declared losses through `observe` and asserts `decide` abstains for
+`data_quality` above the 0.30 share. Absent means "not reported", never
+"visible": the flag is not inferred from anything.
 
-**What was actually verified:** five of the six are computed at ingest and
-covered by tests (`rapid_guess`, `straight_line`, `device_change`, `assisted`,
-`repeated_item`). `tab_hidden` is in the column's CHECK constraint and in the
-documented list, and **no input can set it**: the event allowlist has no
-visibility field, and inventing one would be a contract change made by the
-implementation.
+Residual, recorded: a host that never sends the field produces no `tab_hidden`
+signal at all. That is the honest state — the engine cannot know what it was not
+told — but coverage of the flag depends on the host.
 
-**What closes it:** a doc-owner decision — either the field is added to the event
-allowlist (a contract change with its own review), or the flag is removed from
-the vocabulary. Until then a query on `'tab_hidden' = ANY(validity_flags)` is
-always empty, by design rather than by accident.
+## 2c. ~~Event dedupe is a query, not a constraint~~ — closed by 0018
 
-## 2c. Event dedupe is a query, not a constraint
+`learning_events` is partitioned by `ts`, so a unique index over
+`(tenant_id, learner_id, session_id, seq)` cannot exist on it. The invariant now
+lives in a non-partitioned identity table, `learning_event_keys`, with exactly
+that primary key, and a `BEFORE INSERT` trigger claims the key and returns NULL
+(skips the row) when it is already claimed. The trigger also refuses a re-send
+whose original event predates the identity table, so no backfill is needed and a
+migration carries no data statement.
 
-**What is claimed:** an event that the host re-sends (same `learner_id`,
-`session_id`, `seq`) is stored once.
+Verified: a direct `INSERT` through the app role with a duplicate triple writes
+nothing and does not raise (the row is skipped), while a different `seq` is
+stored — a test that bypasses the service on purpose. The pre-existing advisory
+lock stays: it is what makes the *response counts* accurate, since the service
+still pre-filters to report `duplicates`.
 
-**What was actually verified:** a duplicate inside a batch, and a duplicate
-against stored events, are both counted as `duplicates`, not inserted, and not
-charged — asserted by two tests.
+Residual, recorded: the trigger's `NOT EXISTS` arm is one index probe per event
+carrying a session and a sequence. The load test has not been re-run since.
 
-**Why not a constraint:** `learning_events` is partitioned by `ts`, and a unique
-index on a partitioned table must include the partition key. A uniqueness rule
-over `(tenant_id, learner_id, session_id, seq)` therefore cannot exist across
-months; making it work would mean a unique index on the partition key too, which
-is not the rule. `learning_events_dedupe_idx` makes the check an index probe.
+## 2d. ~~Nothing schedules the partition maintenance~~ — scheduled by 0018
 
-**What is left open:** two *concurrent* batches carrying the same triple can both
-insert it — the check reads before either commits. Closing that needs either a
-non-partitioned identity table with a unique constraint, or an advisory lock per
-`(learner, session)`; both are redesigns, not bug fixes, and are deliberately not
-done here.
+`adapt worker partitions` is the caller `ensure_event_partitions.py` never had:
+it extends the window, then checks (a row in the default partition, or fewer
+than `--min-ahead` months provisioned), prints a JSON line, and exits non-zero on
+an alert so the compose restart policy makes the failure visible. A compose
+service runs it daily.
 
-## 2d. Nothing schedules the partition maintenance
+**Still open:** it has never run inside compose (gap §1), and no alerting system
+is wired to the exit code — "restarting container" is the pager.
 
-**What is claimed:** `learning_events` has a month partition for every month in
-the window, and a `DEFAULT` partition as the safety net.
+## 2e. ~~Nothing reads learning events back yet~~ — closed by increments 4–6
 
-**What was actually verified:** migration `0011` creates 24 monthly partitions
-from the month it runs, plus the default; `scripts/ensure_event_partitions.py`
-creates missing ones and `--check` fails when the default partition holds a row
-or fewer than two months are provisioned (both behaviours tested).
+`decide/service.snapshot` reads the learner's last three outcomes
+(`_recent_answers`) and the uninformative-flag share over the last twenty
+(`_flagged_share`), both ordered by a total tie-break
+(`ts DESC, created_at DESC, seq DESC NULLS LAST, id DESC`). 0018 adds a covering
+index with exactly that order, so the two lookaheads are index scans rather than
+sorts.
 
-**What is left open:** no cron entry, no Kubernetes CronJob, nothing in
-`engine/` calls it on a schedule. A deployment that runs for two years without
-running it will put events into the default partition — which is why the check
-exists and why it fails rather than warns.
-
-## 2e. Nothing reads learning events back yet
-
-**What is claimed:** observe is the write half of the learning loop.
-
-**What was actually verified:** the write half — validation, flags, quota,
-idempotency, tenancy — with 36 tests and a 400,000-event load test.
-
-**What is left open:** there is no reader. Increments 3–5 (models, `decide`,
-reports) consume these rows; until they land, a bug in the stored *shape* (a
-wrong timezone, a mis-set flag) would be found by a test rather than by a
-consumer. This is the largest unverified surface in M1 so far, and it is
-inherent to building the write side first.
+The sentence survived here for two increments after the code stopped being true.
+It is removed rather than kept "for context": a stale gap is how a reader learns
+to distrust the list.
 
 ## 2f. The load test ran on a development database
 
@@ -213,7 +206,14 @@ readable from where the fix was being written.
 
 `/v1/health` reports `redis: false` in every run so far, because no Redis was
 available. The probe is bounded and its failure mode is tested; a successful
-`PING` path is not. Closes with gap 1 (`docker compose up` brings `redis:7`).
+`PING` path is not.
+
+**What 0018 added:** a Redis-backed failed-auth window
+(`RedisFailureWindow`) and its wiring outside the test environment. Its logic is
+tested against a faithful sorted-set fake — including two limiters sharing one
+budget and the breaker after three errors — but a real `PING`, a real `ZADD` and
+real latency are still unverified. Closes with gap 1 (`docker compose up` brings
+`redis:7`).
 
 ## 4. ~~No HTTP surface is tenant-scoped yet~~ — closed by increment 3
 
@@ -250,21 +250,21 @@ no violations` and exited **0**, i.e. it built against a branch that was not in
 the tree it was compiling. The same tree with the new guard exits **2** with
 `the contract is not in this tree: no file at …/docs/v2/INTEGRATION.md`.
 
-## 6. The rate limiter is per process, not per cluster
+## 6. The rate limiter is shared in code; the cluster path is unverified
 
-`FailureLimiter` is in-memory (DECISIONS.md §6), so **N processes = N× the
-budget**: with three replicas an attacker gets 60 failures per minute per
-address instead of 20, and a restart clears every window. The budget is per
-address, not per key, so one busy NAT shares it — but validation runs first, so
-a valid key from that address is never refused (DECISIONS.md §6).
+`FailureLimiter` keeps its in-process deque as the **documented fallback**, and
+uses a Redis sorted-set window whenever one is configured and reachable. The key
+is `sha256(address)` truncated — the address never becomes a Redis key — and
+after three consecutive Redis errors a breaker skips the cache for 30 seconds so
+a dead cache costs one connection attempt, not one per failed login. Falling
+back does not open the door: the local window still refuses the same budget, and
+`FailureLimiter.shared_degraded` says the shared budget was lost.
 
-No `X-Forwarded-For` handling: behind a load balancer every request looks like
-it came from the balancer, and one attacker's failures would then be charged to
-everyone. Trusting that header without a configured trusted proxy would be
-worse (any client could set it).
-
-**What closes it:** a shared window in Redis, once gap 3 closes, plus a
-trusted-proxy configuration for client-address extraction.
+**Still open:** no live Redis has answered (gap §3), so the cluster property is
+proven against a fake, not a cluster. And there is still no `X-Forwarded-For`
+handling: behind a load balancer every request looks like it came from the
+balancer, which would charge one attacker's failures to everyone. That needs a
+trusted-proxy configuration, not a header check.
 
 ## 7. Keys expire, but nothing rotates them and nothing sweeps them
 
@@ -395,8 +395,12 @@ rather than by this suite, the adversarial constructs are the tests to show.
   (and, from increment 4, `decisions`) **must join the erasure path** in
   increment 7 when DSR lands: the same transaction that erases the learner's
   encrypted fields deletes these rows, and the deletion receipt counts them.
-  Until then a per-learner state row survives an erasure request, which is
-  exactly what a DSR audit looks for. Recorded here rather than assumed.
+  **Closed in 0019**: `adapt_erase_learner` deletes the learner's decisions,
+  replays, events, mastery rows, plans and consents in one `SECURITY DEFINER`
+  call and returns counts. Residual: `audit_log` rows about the learner's
+  requests survive (the log is append-only by design, and a DSR receipt that
+  could be edited is not a receipt), and `observe_batches` / usage counters are
+  connection-scoped rather than learner-scoped.
 * "Deep adds cross-cohort mastery modelling" (ADR-002 §tiers) is not enforced
   anywhere: all four current scopes map to `core`, and the refit is an operator
   script rather than a tiered endpoint (DECISIONS §19.7). A tenant cannot buy or
@@ -438,14 +442,36 @@ a green run afterwards. It is recorded here with its date and test name so that 
 a pattern rather than a surprise. If it recurs, the first thing to capture is the full teardown
 traceback (`pytest -x -q --tb=long`) and whether `pgserver` logged a shutdown timeout.
 
-## 22. `consent_withheld` is in the vocabulary and cannot be served
+## 22. ~~`consent_withheld` is in the vocabulary and cannot be served~~ — closed by 0019
 
-`METRICS.md` §1.3 lists six abstention reasons. `decide` v1 can reach five; the
-sixth, `consent_withheld`, needs a consent store that does not exist yet (the
-scope is in `PRIVACY.md` §5 and lands with the console). It is in the closed
-vocabulary so that adding it later is a store, not a new word — and it is *not*
-simulated with a flag nothing can set, because a reason code nobody can trigger
-is indistinguishable from a reason code that does not work.
+`METRICS.md` §1.3 lists six abstention reasons. All six are now reachable. The
+consent store is `learner_consents` (append-only, six scopes, five states) with a
+trigger-maintained projection `learner_consent_current`; `learning_events`
+carries a **restrictive INSERT policy** requiring an active granted `observe`
+row, on the parent and on every partition; `POST /v1/decide` reads the same
+projection and abstains `consent_withheld` as its second ordered guard, before
+the evidence floor, with no estimate attached. The golden
+`tests/golden/decisions/09_abstain_consent_withheld.json` is that body.
+
+Residuals, recorded rather than hidden:
+
+* **The supporter/nominee fields exist and nothing supports a supporter.** A
+  supporter may be named (`nominee_supporter_id`, `supporter_scope`) and the
+  service refuses any non-learner actor outright. The flow for a learner who
+  needs help to give consent is owed; recording a supporter without one is
+  deliberately not the same thing.
+* **`cognitive_support` and `shadow_experiment` scopes are recorded but gate
+  nothing**, because the features they gate do not exist yet (Phases 4 and 5).
+  `observe` and `semantic_extract` (reserved) are the only enforced ones.
+* **Expiry is applied on read, not by a sweep.** `GET .../consent` writes the
+  `system_expiry` transition when it notices a lapse, and the policy compares
+  `expires_at` against `now()` regardless — but a tenant that never reads and
+  never ingests has a stale projection row until someone does. A periodic
+  `adapt worker consents` is owed.
+* **`observe_batches` survives erasure.** It holds a response body (counts, not
+  events) keyed to a batch, not to a learner, so there is nothing per-learner to
+  delete; the same is true of `connection_event_usage`. Both count against a
+  connection, not a person.
 
 ## 23. ~~`straight_line` flags a genuine run of correct answers, and `decide` then abstains~~ — closed by increment 5
 
@@ -601,19 +627,19 @@ that catch a wrong number. The committed SVG/JSON sidecar is the reproducible
 artifact; the PNG is generated by hand and should be regenerated when the block
 model changes.
 
-## 31. The OpenAPI document has no request bodies
+## 31. ~~The OpenAPI document has no request bodies~~ — closed for observe and decide by 0018
 
-Every route reads JSON itself (allowlisted keys, manual 422), so `requestBody` is
-absent from the generated OpenAPI document for `observe`, `decide` and
-`POST /v1/learners`. The SDK generator therefore declares those bodies by hand in
-one table (`sdk/generate.py`, `BODIES`, taken from `INTEGRATION.md` §6A) instead of
-deriving them. That table can drift from the routes: a field added to
-`/v1/observe` and not to `BODIES` breaks at runtime, not at generation time.
+`POST /v1/observe` and `POST /v1/decide` keep reading the raw bytes (a replay
+has to hash exactly what arrived), so their bodies cannot be inferred from a
+typed parameter. They now carry an explicit `requestBody` referencing
+`ObserveBatchIn` / `DecideRequestIn`, with the schemas published in
+`components.schemas`. `POST /v1/learners` already used a Pydantic model.
 
-The fix is pydantic request models on the routes, which would put the bodies in
-the document and let `BODIES` be deleted. It is M2 work — it touches every route's
-error paths, which the contract's `422 payload_invalid {field}` behaviour depends
-on.
+`tests/test_openapi_bodies.py` asserts three things: the `$ref` resolves, the
+documented event fields are **exactly** `ALLOWED_FIELDS`, and the documented
+required set is the enforced one. The hand-written `BODIES` table in
+`sdk/generate.py` can now be derived; until it is, it remains a second copy and
+the test above is what keeps the first copy honest.
 
 ## 32. The console cannot show a connection's last event or event volume
 
@@ -714,3 +740,177 @@ next* request — `403 connection_paused` for a paused connection, `401 unauthor
 for a revoked one. The sweep that closed it also found four more routes with the
 same window (`decide`, `replay`, `observe`, `learners`), all fixed; `DECISIONS.md`
 §24.6 has the table, including the one route that did not need changing and why.
+
+## 33. Consent is mandatory for ingest, and that is a breaking upgrade
+
+0019 adds a restrictive policy to `learning_events`: no event without an active
+granted `observe` consent. That is the feature, and it is also a migration hazard.
+A host that upgrades from M1 and changes nothing stops ingesting, with `403
+not_entitled` and `details.learners` naming the learner and the state
+(`not_offered`). Nothing has been through that upgrade yet — not a pilot, not a
+rehearsal against a copy of a real tenant.
+
+**What closes it:** a rehearsal on a database restored from an M1-shaped tenant:
+migrate, observe (expect the 403), record consent, observe again (expect 202),
+then withdraw and read the decision (expect `consent_withheld` rather than
+`learner_unknown`). Until then the release note is the only thing standing
+between an operator and a silent ingest outage.
+
+Related and equally unexercised: there is **no consent screen**. The route
+records a decision the host's UI collected; nothing in this repository renders
+the notice, and `CONSENT_COGNITIVE.md` §text-rules is a requirement on that UI,
+not a check the engine performs.
+
+## 34. `transient_semantic` is a keyword map, and audio has no adapter
+
+The adapter's *guarantees* are real and tested: raw text never reaches the
+database, the digest is `sha256(text)`, descriptors are a closed set, and the
+purpose needs `semantic_extract` consent. Its *capability* is smaller than the
+name suggests. Descriptors are derived by twelve substring rules ("hint",
+"give up", "another way", …); a sentence expressing confusion in different words
+yields no descriptor at all. There is no model call, no embedding, and no
+guidance for a host that expected one.
+
+Audio has no adapter at all. The blueprint listed "raw text/audio"; only text is
+implemented, because an audio path needs a transcription step whose output is
+neither deterministic nor ours to freeze, and inventing one without it would
+mean shipping a consent gate in front of a feature that does not exist.
+
+**What closes it:** a real extractor behind the same interface, with (a) a
+frozen-input replay test proving byte-identical descriptors, (b) an explicit
+`model_version` in the event so a changed extractor is visible in history, and
+(c) the same consent gate. Until then `extraction_source` is an honest label for
+a digest plus twelve determinable descriptors, and `INTEGRATION.md` §6A.1 says
+so rather than implying more.
+
+Related, and equally untested: the new columns and the modality index have not
+been through the 400k-event load test. The index is partial
+(`WHERE latency_ms IS NOT NULL`) and the lookback query is unchanged, so the
+expectation is "no change", which is exactly the kind of expectation that should
+be measured rather than asserted.
+
+---
+
+## 35. Layer 2a ships the model, not its calibration
+
+`0021` and the `l2` routes are real: probes are deterministic and resumable,
+factors and dimensions come back as ranges, hypotheses refuse trait language at
+both the service and the database, the DAG refuses cycles, and stuck detection
+returns its own arithmetic. What is **not** here is any number that says how
+well any of it predicts.
+
+* **Calibration is `null`.** `brier_score` and `ece` are columns with no writer.
+  They need predictions made *before* an outcome, which needs a host to accept a
+  decision and report back, which is Phase 4's job. Until then `GET
+  /v1/learners/{id}/dimensions` returns `calibration: null` and says why.
+* **Factor priors are the probe's, not the population's.** `estimate_factors`
+  derives range walls from the eight scored trials of one session. There is no
+  normative sample, no age band and no cross-tenant pooling — by design (ADR-001),
+  but it means the range width is a statement about the evidence, not a
+  confidence interval in the statistical sense.
+* **`hypotheses/service.py` has no scheduler.** Statements are drafted from an
+  observation and can be confirmed by replication, but nothing polls detectors
+  into hypotheses automatically; a host or a worker has to call
+  `refresh_hypotheses`. The lifecycle table is exercised in tests, not in a loop.
+* **The detectors are untried against real cohorts.** `visual_representation_benefit`,
+  `teachback_gain` and `scene_prediction_gap` are deliberately inert: their input
+  (a rendered scene, an explanation, a predicted scene) does not exist in the
+  event vocabulary yet. They are catalogued with their data needs so the gap is
+  visible rather than looking like an oversight.
+* **No UI controls ship with this phase.** The blueprint's "reference UI
+  controls" for factors, preferences and stuck prompts are Phase 6; until then
+  these are host-facing routes with a generated SDK and no screen.
+
+**What closes it:** Phase 4 (accept/contest responses and applied adaptations,
+which give calibration something to score) and Phase 6 (the console). The
+honest summary for a host today: "the model is computed and never hides its
+uncertainty; it is not yet calibrated against outcomes we observed."
+
+---
+
+## 36. Layer 3 is enforced in the engine, not yet rendered in a UI
+
+Phase 4 ships the profile, the accessibility contract, the four responses, the
+contestation path and the shadow harness — all with database-level refusals and
+tests. What does not exist yet:
+
+* **No reference UI.** The blueprint's `Accept / Later / No / Contest` control,
+  the persistent `Read aloud / More time / Stop or Break` bar, and the
+  "one recommendation + ≤2 alternatives, reason quoting stored numbers" layout
+  are Phase 6. The routes and the SDK methods exist; a host has to build the
+  screen.
+* **`cognitive_support` has no seeded strategy catalogue or claim subset.** The
+  ten strategies are a closed list in `profiles/registry.py` and are named in
+  served recommendations, but there is no per-strategy evidence table and no
+  `certainty: low` claim set for this profile. Until there is, a served strategy
+  is a procedure with a name, not a cited finding.
+* **Single-case analysis is storage, not statistics.** Rows carry phase,
+  repetition and assistance, and the API returns them; the randomisation test
+  and the visual-analysis summary ADR-001 §6 requires are not implemented.
+  `replications: n` is not yet computed.
+* **The accessibility contract is checked, not audited.** The engine compares a
+  declaration against a requirement; it cannot tell whether the declaration is
+  true. ADR-001 §6 requires audits with actual assistive technology before a
+  pilot, and no such audit has happened in this build.
+* **`adult_general` surfaces are unchecked.** A host that never declares a
+  surface is served without the contract check — a deliberate compatibility
+  choice (DECISIONS §29.4), and the reason the check is not a security control.
+
+**What closes it:** Phase 6 for the controls and the console; a pilot week with
+real assistive technology for the audit; a seeded, cited strategy catalogue
+before any strategy effect is claimed.
+
+---
+
+## 37. The model registry ships without a model
+
+Phase 5 delivers the registry, the shadow store, the promotion gate, the replay
+safety checks and drift rollback — and **no trained model**. There is no artifact
+in the repository, no ONNX file, and no tenant with an active pointer.
+
+* **Nothing has been trained.** A candidate needs labelled rows from a pilot, and
+  the pilot is Phase 6. `cross_tenant_training_opt_in` defaults to `false`, so
+  even with data, training pools nothing across tenants until a tenant says so.
+* **ONNX is verified, not exercised.** `models/runtime.load_onnx` is written
+  against `onnxruntime` (one thread, sequential, optimisation disabled, hash
+  checked first), but the `ml` extra is not installed here, so the branch is
+  covered by review rather than by a test. A linear candidate — the path
+  `test_models.py` exercises — needs nothing beyond the standard library.
+* **The gate is exercised on synthetic rows.** G1–G6 and the two safety gates are
+  tested with 100 hand-built rows that are deliberately separable; a real
+  distribution will make G1 and G6 harder to pass, which is the correct direction
+  for the gate to be wrong in, but it has not been observed.
+* **Drift's tolerance is a guess with a reason.** 0.12 over a 50-row window is
+  twice the width a window that size can resolve; whether it is too tight or too
+  loose in a live tenant is exactly what the shadow period is for.
+* **No route exposes the registry.** `models/` is a service layer plus tests; a
+  control-plane API for registering and promoting a candidate is Phase 6
+  (`/v1/admin/models/...` does not exist).
+
+**What closes it:** a pilot cohort with outcomes, one trained candidate, one
+shadow period measured against the engine, and the admin routes. Until then the
+honest status is: the gate exists, and nothing has passed through it.
+
+---
+
+## 38. Phase 6 did not add console screens, and the reason is the traceability gate
+
+`tests/test_console.py` asserts that **every** value on the console traces to a
+declared endpoint and changes when the data changes. That gate is the console's
+whole value: it is why no number on the screen is a literal.
+
+The Layer 2a/2b/3 surfaces (factors, dimensions, hypotheses, profile,
+observations, responses, experiment metrics) therefore need three changes each —
+`_live_state`, `data-map.json`, and `console_trace.mjs` — before one panel may
+render. Doing that for seven surfaces in the same pass as the phases that created
+them would have meant either a rushed gate or a panel that renders a placeholder,
+and both are worse than an honest absence.
+
+**What exists instead:** every new surface is a documented route
+(`INTEGRATION.md` §6A), a generated SDK method (both clients), and a service
+function with tests. A host can build against them today; the console cannot show
+them yet.
+
+**What closes it:** a console pass with one panel per surface, each with its
+`data-map.json` entry and its mutation test. The gate will refuse a shortcut, which
+is the point.

@@ -208,6 +208,7 @@ can act on them without parsing English out of `message`:
 |---|---|---|---|
 | `quota_exhausted` | `resets_at` | RFC 3339 | when the allowance resets; also sent as `X-Adapt-Resets-At` |
 | `not_entitled` | `tier_required` | `core` \| `plus` \| `deep` | the lowest tier that unlocks it |
+| `not_entitled` | `consent`, `learners` | string, object | the missing scope, and each learner's consent state (`not_offered` \| `declined` \| `expired` \| `withdrawn`) |
 | `payload_invalid` | `field` | string | the offending field, e.g. `events[1].learner_email` |
 | `rate_limited` | `retry_after` | integer seconds | mirrors the header, for clients that cannot read headers |
 | `not_capable` | `capability` | string | which capability is not built |
@@ -222,6 +223,11 @@ Three rules that follow from the table and are not negotiable:
   does not get to learn which part of a key was wrong. Scope failures are 403 `not_entitled`.
 * **403 has two codes and the caller must choose.** A bare `403` means `not_entitled`; a paused
   connection is `connection_paused` and must be raised explicitly. Never infer one from the other.
+* **A learner who has not granted `observe` consent is `403 not_entitled`**, with
+  `details.consent: "observe"` and `details.learners` naming each state. It is not a `422` (the request
+  is well formed) and not a `404` (the learner may be perfectly well known). Nothing is stored and no
+  quota is spent, so the refusal is free — retrying it unchanged is pointless, and the fix is a consent
+  call, not a backoff.
 * **404 has two codes and the caller must choose.** Framework route-miss is `route_unknown`; a
   domain lookup that found no such learner is `learner_unknown`. Answering "register the learner first"
   to a typo'd URL is a support ticket waiting to happen.
@@ -276,6 +282,33 @@ hold the key at all:
 | `GET /v1/mastery?learner_id=` | host-facing | `read_model` | every construct with evidence for that learner |
 | `GET /v1/mastery/{skill}?learner_id=` | host-facing | `read_model` | one construct; may answer `200` with `insufficient_evidence` |
 | `GET /v1/credits/balance` | host-facing | `observe` | `granted = available + held + consumed + forfeited` |
+| `POST /v1/decide` | host-facing | `decide` | the decision; `Idempotency-Key` required; optional `Adapt-Surface` names a declared surface and the accessibility contract is checked before serving |
+| `POST /v1/observe/adapt` | host-facing | `observe` | the same batch envelope through a named adapter (§6A.1) |
+| `GET /v1/learners/{learner_id}/consent` | host-facing | `read_model` | every scope, including the ones never offered; expiry applied on read |
+| `POST /v1/learners/{learner_id}/consent` | host-facing | `admin` | one legal transition (`granted` \| `declined`) with the notice version it was given under |
+| `POST /v1/learners/{learner_id}/consent/withdraw` | host-facing | `admin` | one tap; records the withdrawal, deletes that learner's events and estimates, keeps the plan |
+| `DELETE /v1/learners/{learner_id}` | host-facing | `admin` | erasure; returns counts, because "deleted" without a receipt is a claim |
+| `POST /v1/probes/start` | host-facing | `observe` | 201; a deterministic session from `(learner, task, nonce)` — the same nonce resumes the same session and the same first item; requires `observe` consent |
+| `POST /v1/probes/{session_id}/trial` | host-facing | `observe` | one response; the first round is practice and is **unscored**, and the body says so (`scored`, `practice`) |
+| `GET /v1/learners/{learner_id}/factors` | host-facing | `read_model` | 8 cross-domain factors, each `{low, high}` with the `n` behind it — never a scalar |
+| `GET /v1/learners/{learner_id}/dimensions` | host-facing | `read_model` | the 8 dimensions as ranges; `calibration` is `null` until a predicted probability exists to score |
+| `GET /v1/learners/{learner_id}/hypotheses` | host-facing | `read_model` | statements in mechanism/context language; trait language is refused at write time |
+| `GET /v1/learners/{learner_id}/preferences` | host-facing | `read_model` | what the learner asked for; not joined into any estimate |
+| `PUT /v1/learners/{learner_id}/preferences` | host-facing | `observe` | unknown and model-shaped keys come back under `ignored` with a reason, never silently dropped |
+| `PUT /v1/skills/{skill}/prerequisites` | host-facing | `admin` | declares DAG edges; a cycle is `422` and names the path that would close it |
+| `GET /v1/learners/{learner_id}/profile` | host-facing | `read_model` | the measurement bundle; `adult_general` when no row exists, and `registered: false` says so |
+| `PUT /v1/learners/{learner_id}/profile` | host-facing | `admin` | `adult_general` or `cognitive_support`; a settings key naming an ability score, percentile, streak or countdown is `422` naming the key |
+| `GET /v1/surfaces/{surface_id}` | host-facing | `read_model` | the declared contract, or `404` — an undeclared surface is not assumed capable |
+| `PUT /v1/surfaces/{surface_id}` | host-facing | `admin` | the nine `ADR-001` §4 fields; unknown fields are `422`, not ignored |
+| `POST /v1/learners/{learner_id}/observations` | host-facing | `observe` + `cognitive_support` consent | one of the seven single-case outcomes, with phase and `assisted`; `iq` is `422` |
+| `GET /v1/learners/{learner_id}/observations` | host-facing | `read_model` | rows, with annotation counts; independence is computed from `assisted = false` |
+| `POST /v1/learners/{learner_id}/observations/{id}/annotations` | host-facing | `observe` | `contest`/`context`/`retraction` with a weight in `(0,1]`; deletion is not offered |
+| `POST /v1/decisions/{decision_id}/respond` | host-facing | `observe` | `accept`/`later` (+7d default)/`no` (suppresses the action for that skill)/`contest` (annotates and re-queues) |
+| `POST /v1/adaptations/{adaptation_id}/apply` | host-facing | `observe` | only an adaptation created by an `accept` can exist; applying twice is `409` |
+| `POST /v1/experiments/{experiment_id}/assign` | host-facing | `observe` | deterministic arm from `(experiment, learner)`; arm `b` is computed, never shown |
+| `POST /v1/experiments/{experiment_id}/checks` | host-facing | `observe` | one paired measurement per arm |
+| `GET /v1/metrics/experiments/{experiment_id}` | host-facing | `read_model` | both arms per metric with `n`; no p-value, because the sample cannot support one |
+| `GET /v1/metrics/support` | host-facing | `read_model` | responses, outcomes, annotations; refusals are a diagnostic of the suggestion |
 | `GET /v1/admin/metrics/abstention` | **control-plane** | `admin` | the abstention/served pair, both grains, with exclusions counted (§6D) |
 
 | `POST /v1/admin/credits/grants` | **control-plane** | `admin` | provisioning; `Idempotency-Key` required |
@@ -288,6 +321,34 @@ hold the key at all:
 | `DELETE /v1/admin/connections/{id}` | **control-plane** | `admin` | revoke, terminal; idempotent; un-revoking is `409 conflict` |
 | `GET /v1/admin/connections/{id}/deliveries` | **control-plane** | `admin` | the delivery log — attempts, status, no bodies |
 | `GET /console` | **console** | none | a static page, not part of the API contract: it asks for an admin key and reads four endpoints with it. No server-side data access, so no key on the server |
+
+### 6A.1 Input adapters — five ways in, one event shape
+
+`POST /v1/observe/adapt` takes `POST /v1/observe`'s envelope plus an optional top-level `adapter_id` (or
+one per event). The adapter only normalises; everything downstream — validation, flags, quota,
+idempotency, consent — is the same code.
+
+| `adapter_id` | For | What it insists on |
+|---|---|---|
+| `structured.v1` | pointer or keyboard answers (the M1 shape) | `input_modality` must be touch, keyboard or mouse |
+| `sequence.v1` | sessions with an order | `session_id` and `seq`, because that pair is the dedupe key |
+| `assistive.v1` | switch, symbol board, partner-operated device | sets `assisted` from the modality rather than trusting it |
+| `probe.v1` | confidence reports, strategy switches, stops | marks them `unscored`; they never move mastery |
+| `transient_semantic.v1` | a sentence the learner typed | accepts `response_text`, keeps `sha256` + length only, requires `semantic_extract` consent |
+
+`response_text` exists in the request model and in no table. The adapter replaces it before the event
+is built, and a test searches the stored row for the sentence. The descriptors it derives are a closed
+vocabulary of twelve; anything else is a `422` naming the field, and a forbidden key is refused by name
+with the value never echoed.
+
+**Consent is a gate, on the storage path.** Since migration `0019`, `learning_events` carries a
+restrictive row-level policy: an insert is refused unless an active, granted `observe` row exists for
+that learner. The API checks first so the host gets the 403 above instead of a database error, but the
+policy is the guarantee — a backfill or a maintenance tool that bypasses the service is refused too.
+`POST /v1/learners/{id}/consent` is therefore **not optional setup**: a host that upgrades and does not
+record consent stops being able to ingest, deliberately. `POST /v1/decide` then abstains with
+`consent_withheld` for a learner whose recorded state is `declined`, `expired` or `withdrawn`; a learner
+the engine has no record of at all is still `404 learner_unknown`.
 
 **One asymmetry, deliberate and temporary:** `POST /v1/decide` and `POST /v1/decisions/{id}/replay`
 disagree about their own noun — the collection is `decisions`, the action is `decide`. Both appear in the

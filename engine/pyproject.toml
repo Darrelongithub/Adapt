@@ -37,6 +37,13 @@ dev = [
   # this environment has no headless browser to take a real one (KNOWN_GAPS §30).
   "pillow>=10,<14",
 ]
+# Optional, and never required by the base install: a linear candidate is pure
+# Python. `onnxruntime` runs a pinned ONNX artifact single-threaded; scikit-learn
+# is for offline training only and is never imported by the engine.
+ml = [
+  "onnxruntime>=1.19,<2.0",
+  "scikit-learn>=1.5,<2.0",
+]
 
 [project.scripts]
 adapt-engine = "adapt_engine.main:main"
@@ -50,6 +57,9 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+  "consent_gate: exercise the 0019 consent gate without the test helper",
+]
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.ruff]

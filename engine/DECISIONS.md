@@ -1617,3 +1617,421 @@ loaded runner, a published port and 768 `TestClient` tests to find it.
 widened window and would have caught §24.5 in increment 1. `TestClient` stays for
 everything else — it is faster and it is right for anything that is not about
 ordering — but no test of a promise may use it.
+
+## 25. M1 hardening (0018): constraints where prose was, and a worker that respects RLS
+
+Six gaps in `KNOWN_GAPS` were closed in one migration and three modules. The
+decisions worth recording are the ones that could have gone the other way.
+
+### 25.1 Event identity lives in a non-partitioned table
+
+`learning_events` is `PARTITION BY RANGE (ts)`, so a unique index over
+`(tenant_id, learner_id, session_id, seq)` cannot exist on it — the partition key
+must be in every unique index. Adding `ts` to the key would enforce only "the
+same event with the same timestamp", which is not the rule. `learning_event_keys`
+holds the identity with the primary key the rule needs, and a `BEFORE INSERT`
+trigger claims it.
+
+Two details are deliberate:
+
+* **The trigger returns NULL, it does not raise.** The service pre-filters and
+  reports `duplicates`; the trigger is the backstop for the case the pre-filter
+  cannot cover (two commits racing). Raising would turn a retry into a 500, and
+  a host re-sending a batch because it timed out is doing the right thing.
+* **The NOT EXISTS arm reads the events table.** That is what refuses a re-send
+  of an event stored *before* the identity table existed. Without it, the
+  migration would need a backfill, and this repository's rule is that a
+  migration carries schema and not data. A test inserts a duplicate directly
+  through the app role, bypassing the service, and watches the database skip it.
+
+### 25.2 The webhook worker reads a catalogue, not the delivery table
+
+`webhook_deliveries` is FORCEd RLS; a worker with no tenant context sees zero
+rows, and a `SECURITY DEFINER` function with `row_security = off` is refused for
+the same reason (0007 records it). The options were a `BYPASSRLS` role or a
+narrow catalogue. `db/roles.py` exists to make the first impossible, so 0018
+adds `webhook_due`: delivery id, tenant id, due time — no learner, no skill, no
+payload, no status a customer would read.
+
+`adapt_app` holds no privilege on it. A `SECURITY DEFINER` trigger on
+`webhook_deliveries` is the only writer, so a row can appear only from a delivery
+row the caller already wrote under its own RLS, and no request can read another
+tenant's queue. The worker connects as the owner, enumerates tenants from the
+catalogue, and still attempts every delivery inside that tenant's transaction.
+
+### 25.3 The failed-auth window is shared, and its fallback is named
+
+The in-process limiter is now the fallback rather than the design. With Redis
+reachable, failures live in a sorted set keyed by `sha256(address)`; the address
+itself never becomes a key. Three consecutive Redis errors open a 30-second
+breaker so a dead cache costs one connection attempt per outage, not one per
+failed login. Falling back keeps the local budget and sets
+`FailureLimiter.shared_degraded`, so degradation is visible instead of inferred.
+
+The alternative — fail closed — was rejected: authentication is the door to every
+route, and a cache outage must not become a product outage. The cost is stated
+rather than hidden: during a Redis outage each replica has its own budget again.
+
+### 25.4 A webhook target must resolve to a public address
+
+`UrllibTransport` already refused redirects and non-https URLs. It now also
+resolves the host at delivery time and refuses loopback, private, link-local,
+multicast, reserved and unspecified addresses. Delivery time, not
+connection-create time, because DNS is what changes. `ADAPT_WEBHOOK_ALLOW_PRIVATE`
+exists for a local receiver under test and is never set in production.
+
+### 25.5 OpenAPI request bodies are attached, not inferred
+
+`observe` and `decide` read the raw bytes so a replay hashes exactly what
+arrived; a typed parameter would make FastAPI re-serialise and the hash would
+describe a different document. The routes therefore attach a `requestBody`
+referencing a Pydantic model that is registered in `components.schemas`, and
+`tests/test_openapi_bodies.py` asserts the documented event fields are *exactly*
+`ALLOWED_FIELDS`. The models are documentation; `parse_event` remains the
+enforcement, and the error code stays `payload_invalid {field}`.
+
+## 26. Consent is a row, a policy and a deletion — not a boolean (0019)
+
+Claims 1, 2, 14 and 17 stop being design notes when the schema can no longer
+store an event without a grant. Four decisions carry that sentence.
+
+### 26.1 A consent transition is a row; the projection is derived
+
+`learner_consents` is append-only: `granted` is never updated to `withdrawn`, a
+second row records the withdrawal. "What did this learner agree to, in what
+wording, and when did it change" is then answerable without trusting the current
+row, which is what an audit actually asks. The cost is a read of the latest row,
+so a trigger maintains `learner_consent_current` as a primary-key lookup for the
+policy and for `decide`.
+
+Why not a state column with an audit table beside it: two writers, two truths,
+and the one the policy reads is the one that drifts.
+
+`comprehension_check` is recorded and **never gates**. A score is evidence about
+the explanation, not a licence to refuse a tap; denying consent because the
+learner did not pass a quiz would be a dark pattern with a test asserting it
+works. A supporter may be named in `nominee_supporter_id`, and
+`supporter_scope` records what they may not do: `consent.record` refuses any
+actor other than the learner, so a third party cannot grant or withdraw. The
+support flow is owed (§KNOWN_GAPS §22), not half-built.
+
+### 26.2 The gate is a RESTRICTIVE policy, on the parent *and* every partition
+
+`learning_events` already has a permissive tenant policy. 0019 adds
+`consent_required` **AS RESTRICTIVE FOR INSERT**, so it narrows rather than
+replaces: an insert must satisfy the tenant predicate *and* find a live granted
+`observe` row. Partitions carry their own policies — a policy on the parent is
+not consulted for a write aimed at a child — so both the migration (for existing
+partitions) and `scripts/ensure_event_partitions.py` (for future ones) copy the
+same body onto every child. That duplication is the price of partitioning, and
+it is asserted by the raw-insert test rather than trusted.
+
+The policy expression refers to columns unqualified (`c.tenant_id = tenant_id`).
+Qualifying with `learning_events.` works on the parent and fails on a child,
+because inside a child policy the row variable is the child.
+
+`observe.ingest` checks first, in one query for the batch, and raises
+`ConsentRequired` before quota is touched. The API turns that into
+**`403 not_entitled`** with `details.consent` and `details.learners`, not a new
+error code: the vocabulary is `INTEGRATION.md` §6's, and a consent refusal is
+what `not_entitled` already means. A `500` from a row-level security violation
+would have been the alternative, and it would have taught hosts to retry.
+
+### 26.3 Withdrawal deletes; the plan survives
+
+One tap, no reason, no grace period. `adapt_withdraw_observe` deletes the
+learner's events and mastery rows and marks prior decisions
+`consent_invalidated_at` — marked, not rewritten, because the decision log is
+append-only and the audit has to see that advice was served and then invalidated.
+`learning_plans` is a separate table precisely so withdrawal can take the
+observation and leave the plan: a learner who stops being observed keeps what
+they are working through. Erasure (`adapt_erase_learner`) deletes that too, and
+returns counts: `{"events_deleted": 2, "plans_deleted": 1, ...}`. A deletion that
+silently matched zero rows must not look like one that worked.
+
+Both functions are `SECURITY DEFINER` (the app has no DELETE privilege on
+`learning_events`) and both keep explicit `tenant_id = p_tenant` predicates,
+because FORCE RLS applies to the owner too. They take the tenant as an argument
+rather than reading `adapt.tenant_id`: a definer function that trusts a
+session variable is a confused deputy.
+
+### 26.4 `decide` gains a guard, and keeps M1's 404
+
+`consent_withheld` is the **second** ordered guard, before the evidence floor,
+and it carries no estimate even when the snapshot has enough trials for one:
+publishing a proficiency number for a learner who withheld consent contradicts
+the reason for abstaining. The snapshot therefore defaults `consent` to
+`granted`, so a pre-0019 decision replays byte-identically — its inputs are the
+evidence, and rewriting them would be rewriting the evidence.
+
+A learner with a recorded `declined`/`expired`/`withdrawn` abstains; a learner
+with **no consent record at all** is still `404 learner_unknown`, which is M1's
+contract and the truthful answer. The distinction is the reason a withdrawal
+does not start returning 404 for a learner the engine knows perfectly well.
+
+### 26.5 Test support is explicit, and the gate is tested without it
+
+The suite writes synthetic consent at ingest (an autouse fixture wrapping
+`observe.ingest`), because re-stating consent setup in every test about flags and
+quotas would bury their subject. That helper is switched off by
+`@pytest.mark.consent_gate`, and `tests/test_consent.py` runs under it: the 403,
+the raw SQL insert that the policy refuses, withdrawal, erasure, expiry and the
+cross-tenant read are all tested against the real gate.
+
+## 27. Behaviour is stored, but only two event types are trials (0020)
+
+Layer 1 widens what an event can be. The risk that widening brings is that
+"store more" turns into "score more", and a learner's confidence report becomes
+a wrong answer in a mastery estimate. Four decisions keep that from happening.
+
+### 27.1 The event type is closed, and scored means two of seven
+
+`event_type` is one of seven; `SCORED_EVENT_TYPES` is `attempt` and `revision`.
+The mastery fold filters on `Event.scored`, so a `confidence_report`,
+`strategy_switch`, `stop_or_break`, `hint_or_prompt` or `decision` is stored and
+**cannot** move `learner_mastery (n, k)`. The filter is in the fold rather than
+in each route: a second ingest path cannot forget it.
+
+### 27.2 The firewall refuses by name and never echoes the value
+
+`observe/schema.py` is a positive allowlist and names unknown keys. The firewall
+adds the 48 v1 surveillance-shaped stems, matched on a normalised key
+(`keyDownCount` → `keydowncount`), so camelCase and snake_case hit the same wall.
+A `Violation` carries the key and a reason that names the *location*; the value
+is never copied into an error, a log line or a test assertion. `access_context`
+is bounded twice: five named keys, and each value from a closed set — because a
+free-form "context" object is where a `gaze` field would live.
+
+### 27.3 Adapters are pure, registered, and normalise rather than interpret
+
+Five adapters, one registry, one default (`structured.v1`, the M1 shape, so the
+route can be ignored). Each is a frozen dataclass with no clock and no
+connection; `adapt()` either returns an `Event` or raises `EventInvalid`. The
+route's job is the envelope, the idempotency key and the 403s — the same
+`service.ingest` runs underneath, so quota, dedupe, flags and consent are
+identical whichever adapter was named.
+
+### 27.4 `transient_semantic` keeps a digest and forgets the sentence
+
+The one adapter that handles free text converts it **before** an event exists:
+`sha256(text)`, its length, and descriptors drawn from a twelve-item closed set.
+No model is called. The descriptors come from a small deterministic keyword map,
+because an adapter whose output varies per call cannot be replayed and a semantic
+extractor whose output is not a fact about the learner has no business in a
+frozen input. The raw string is not in the event, not on the `Adapted` result,
+and not in any error message; a test searches the stored row and captured stdout
+for the sentence.
+
+The purpose it serves is **separate consent** (`semantic_extract`), checked by
+the ingest service across the whole batch before quota is spent. Extracting
+meaning from what a learner wrote is a different act from scoring what they
+answered, and a single `observe` grant does not cover it.
+
+### 27.5 A latency baseline is within-user and within-modality
+
+`rapid_guess` used one number, 300 ms, for everyone. That made a switch user's
+ordinary answer a guess and a fast keyboard user's ordinary answer a guess. The
+rule now reads the learner's own median for the **same `input_modality`** over
+the bounded 16-event lookback, when at least three timed trials exist, and uses
+`min(300 ms, max(100 ms, median/2))`. The cap keeps a slow learner from being
+accused at one second; the floor keeps a 60 ms harness from defining the bar. A
+missing baseline falls back to the absolute rule, which is what keeps the M1
+behaviour exactly as it was for hosts that send no modality.
+
+A change of modality mid-session attaches `device_change` — severity `context` —
+and nothing else. It is not evidence of inattention, and ADR-001's premise is
+that support is context, not penalty.
+
+## 28. Layer 2a (0021): ranges, determinism, and a capability bump that is earned
+
+Phase 3 adds the cross-domain model. It is the first increment where the engine
+says something about a learner that is not one construct's mastery, so three
+kinds of restraint were designed in rather than added later.
+
+### 28.1 A factor is a range, and "calibration is null" is a valid answer
+
+`learner_factors` stores `low`/`high` (CHECK `low >= 0`, `high <= 1`,
+`low <= high`) and `learner_dimensions` stores the same plus `brier_score`/`ece`.
+No route returns a scalar about a person. `calibration` is `null` — not `0.5` —
+until there is a predicted probability to score against, because a placeholder
+number is a claim with a decimal point.
+
+The 14 detectors keep the same floor as measurement: under `EARLY_SIGNAL_N = 8`
+attempts a detector returns nothing at all, and `dimension_ranges` returns `{}`
+rather than `0.5 ± 0.5`. "We do not know" is representable, and it is the default.
+
+### 28.2 A probe resumes exactly, and practice is not evidence
+
+`seed_of(*parts)` hashes to **62 bits** (the column CHECK refuses more, so a seed
+can round-trip through a signed 63-bit consumer), and every stimulus is derived
+from `(seed, task_id, trial_index)` alone. Two `POST /v1/probes/start` calls with
+the same nonce return the same `seed` and the same first item — that is what
+makes a session resumable on another device and a replay meaningful.
+
+The first round of every session is practice: `scored: false`, excluded from
+factors, and still advances the sequence. A practice round that counted would
+punish the learner for the two seconds in which they were learning the interface.
+
+### 28.3 Stuck has two axes, and fatigue is checked before the method
+
+`analyse` computes a z-score for recent accuracy and one for recent latency
+against the learner's **own** baseline (>= 8 trials; recent >= 5). Accuracy has
+to fall and latency has to move — in either direction — before anyone is called
+stuck. Guessing is fast and wrong; struggling is slow and wrong; either axis
+alone has a boring explanation.
+
+Causes are checked in a fixed order (`prerequisite` → `rapid_answering` →
+`untried_method`), and **fatigue pre-empts all three**: a long session gets
+"take a break", because blaming the method would poison the evidence used to
+judge the method later. `cause: null` is a legal verdict.
+
+### 28.4 `capability = 2`, `validation = 1`
+
+The code and its tests ship here (`tests/test_l2.py`), so `CAPABILITY_LEVEL`
+becomes 2. `VALIDATION_LEVEL` stays 1: no empirical gate has moved, so a host
+entitled to L2/L3 is served L2 with `limited_by: "validation"` where the
+construct allows it. This is exactly the ordering `test_levels.py` enumerates,
+and the golden decision bodies moved from `L1` to `L2` because they are served
+bodies, not because the estimator changed.
+
+### 28.5 The SDK generates `PUT`
+
+`sdk/generate.py` only collected `GET/POST/PATCH/DELETE`, so a `PUT` route was
+in the OpenAPI document and silently absent from both clients. It now collects
+`PUT` too, and the eight Layer 2a operations have chosen names in `NAMES` rather
+than path-derived ones (`post_probes_start` is not a method anyone calls twice).
+
+## 29. Layer 3 (0022): a profile, a contract, and four answers
+
+Phase 4 is where the engine starts serving a population whose measurement rules
+are different in kind, not degree. Four decisions carry it.
+
+### 29.1 The profile is a row, and the prohibition is a CHECK
+
+`learner_profiles` holds `profile ∈ {adult_general, cognitive_support}` and a
+settings document. ADR-001 forbids ability scores, percentiles, mental age,
+ranks, streaks and countdowns, so the table calls `adapt_settings_clean(settings)`
+— an `IMMUTABLE` SQL function over `jsonb_object_keys` — and refuses the row.
+`profiles/registry.py` refuses the same keys earlier with a 422 that names the
+key and never the value; a test asserts the two implementations agree on a
+sample of keys. **The absence of a row is `adult_general`**, so every pre-0022
+decision replays unchanged.
+
+### 29.2 A cross-profile row is a foreign-key violation
+
+Every learner-scoped table in 0022 references `(tenant_id, learner_id, profile)`
+on `learner_profiles`. That single composite key is what makes "a
+`cognitive_support` observation cannot hang off an `adult_general` learner" a
+statement about the database rather than a convention. It also means a profile
+change is a migration of rows, not an update of one column — which is why
+`set_profile` bumps `version` and the tests do not attempt a silent swap.
+
+### 29.3 `apply` cannot happen without `accept`, in the schema
+
+`approved_adaptations` carries `response` as a column defaulting to `'accept'`,
+a CHECK that it is `'accept'`, and a composite foreign key
+`(tenant_id, response_id, response)` into `decision_responses`. The service also
+checks; the database is what holds if a future console forgets. Verified by
+`test_accept_then_apply_and_apply_without_accept_is_404` (404 before accept) and
+by the CHECK itself.
+
+### 29.4 Accessibility is checked before evidence, and only when declared
+
+`evaluate()` gains three guards, in order: an unknown profile, the
+`cognitive_support` consent scope, and the surface contract. The contract guard
+runs **before** the evidence floor because evidence cannot help a learner whose
+screen cannot render the instruction. It runs **only when a surface was
+declared** (`Adapt-Surface`), because refusing every M1 integration on upgrade
+day is a breaking change dressed as accessibility; the honest statement is
+"undeclared surfaces are not checked", and that is what the code says.
+
+A missing contract lists *every* missing field: `missing_requirements` with one
+field would be a support ticket per field.
+
+### 29.5 Two new abstention reasons, and a suppression that is not one
+
+`missing_requirements` and `suggestion_cap` join METRICS §1.3 — both are
+customer-side and both have a fix. The cap is a **profile** setting: 3/day for
+`cognitive_support`, and **no cap** for `adult_general` (`0`, meaning unlimited).
+Capping the default profile would change M1 behaviour for every host on upgrade
+day — the console and the eight-parallel-decides test both caught the first
+version doing exactly that, which is why the cap is opt-in by profile. A learner's `no` is **not** an abstention: it
+filters the candidate action and falls through (`worked_example` →
+`next_item_difficulty`). Only when every option for a skill has been refused does
+the body abstain `unsupported_request`, with the refused list in `needs`.
+
+### 29.6 Contest down-weights; nothing deletes
+
+`contest` writes a `decision_responses` row and an `observation_annotations` row
+with weight 0.5 against the learner's most recent single-case observation, then
+re-runs the hypothesis refresh. Annotations are additive by construction: there
+is no `DELETE` path, and the weight CHECK is `> 0`, so "down-weight to nothing"
+is not expressible either.
+
+### 29.7 Shadow arms are computed, never shown
+
+`experiments/shadow.py` assigns `HMAC-SHA256(experiment:learner) & 1`. The arm is
+deterministic across devices, which is what makes a replay comparable; arm `b`
+is recorded and measured and never served, which is what makes it a shadow rather
+than an experiment on people. `metrics` reports `n` beside every mean and
+deliberately no p-value.
+
+## 30. Layer 2b (0023): a model is a candidate until a gate says otherwise
+
+Phase 5 adds the machinery for a learned model without letting one near a served
+body. Six decisions do the constraining.
+
+### 30.1 The default is the deterministic baseline, and it is representable
+
+`active_model_pointers.model_id` is **nullable**. `NULL` means "the engine's own
+rules serve this tenant", which is the state every tenant starts in and the state
+drift rollback returns to. The alternative — a mandatory pointer to a "baseline
+model" — would make the honest answer require a fake row.
+
+### 30.2 A model cannot be `active` without a passing gate report
+
+`model_versions_active_shape` requires `gate_report IS NOT NULL AND promoted_at
+IS NOT NULL` for `status = 'active'`. That is the *row*, not the report's
+contents; `shadow_runner.promote` reads `promotable` because "has a report" and
+"passed" are different claims. Both are asserted in `test_models.py`.
+
+### 30.3 G3 is about the gain, not the score
+
+The gate's third measurement is `AUROC(candidate) - AUROC(engine)` with a paired
+bootstrap interval that must exclude zero. A candidate that reaches 0.85 AUC while
+the engine already reaches 0.84 has not earned a promotion, and a point estimate
+would let it claim one. The resampling is SHA-256 counter mode, not `random`: a
+verdict that can change without the model changing is not a gate.
+
+### 30.4 A model with no declared groups cannot claim invariance, and cannot pass
+
+`G4_invariance` compares AUC per declared group against the overall AUC, with a
+5-point ceiling. When no groups are declared the gate **fails** rather than
+passing vacuously — the fair-model claim is the one easiest to make by omission.
+
+### 30.5 Two safety gates are not measurement gates
+
+`S1_adversarial` runs four degenerate learners (never right, always right,
+alternating, saturated) and requires a prediction inside `(0, 1)`; it is looking
+for absurdity, not accuracy. `S2_replay` recomputes up to 1,000 frozen rows twice
+and once with a re-ordered feature dict, and compares `repr()` — the runtime sums
+in the declared feature order precisely so floating-point associativity cannot
+move the last digit. Both are in the same report as G1-G6 because a candidate
+that fails either is unsafe, not merely unimpressive.
+
+### 30.6 Drift rolls back in one transaction, and the audit row is the receipt
+
+`drift.check_and_rollback` compares the mean shadow prediction against the
+observed rate over a window (`n >= 50`, tolerance 0.12). Drift clears the pointer,
+retires the model and writes `audit_log` row `model.rollback` with the numbers —
+all in the caller's transaction, so no request is served by a half-retired model.
+A window with no scoreable rows makes **no** drift claim: no evidence is not
+evidence of stability.
+
+### 30.7 The `ml` extra is optional and nothing in the base path imports it
+
+A linear candidate is pure Python (`sigmoid(w·x)`, no numpy — this image has
+none). `onnxruntime` is imported only inside `models.runtime.load_onnx`, with one
+intra-op thread, sequential execution and graph optimisation disabled, because a
+prediction that depends on thread scheduling is not reproducible. The artifact's
+SHA-256 is verified before the session is created.

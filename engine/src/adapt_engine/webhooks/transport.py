@@ -18,6 +18,8 @@ are true at once in this sandbox.
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -26,6 +28,34 @@ from urllib.parse import urlparse
 from adapt_engine.webhooks.dispatch import TransportResult
 
 DEFAULT_TIMEOUT_SECONDS = 5.0
+
+
+def _is_public_host(host: str) -> bool:
+    """True when every address the name resolves to is globally routable.
+
+    The check is at delivery time, not at connection-create time, because DNS
+    is what changes: a name that pointed at a public host when it was saved can
+    point at `169.254.169.254` when a delivery is attempted. Resolution failure
+    is a refusal, not a pass — an unresolvable target is not deliverable.
+    """
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        address = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+        if (
+            address.is_private
+            or address.is_loopback
+            or address.is_link_local
+            or address.is_multicast
+            or address.is_reserved
+            or address.is_unspecified
+        ):
+            return False
+    return True
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -38,14 +68,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class UrllibTransport:
     """POSTs a signed body to an https URL and reports the outcome."""
 
-    def __init__(self, *, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        allow_private: bool = False,
+    ) -> None:
         self._timeout = timeout_seconds
+        self._allow_private = allow_private
         self._opener = urllib.request.build_opener(_NoRedirect)
 
     def post(self, url: str, headers: dict[str, str], body: bytes) -> TransportResult:
         parsed = urlparse(url)
-        if parsed.scheme != "https" or not parsed.netloc:
+        if parsed.scheme != "https" or not parsed.netloc or parsed.hostname is None:
             raise ValueError("a webhook target must be an absolute https URL")
+        if not self._allow_private and not _is_public_host(parsed.hostname):
+            raise ValueError("a webhook target must resolve to a public address")
 
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         started = time.perf_counter()

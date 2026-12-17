@@ -34,6 +34,7 @@ from sqlalchemy import (
     ARRAY,
     Boolean,
     DateTime,
+    Float,
     Integer,
     LargeBinary,
     String,
@@ -43,6 +44,7 @@ from sqlalchemy import (
     table,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Connection
 
 from adapt_engine.mastery import service as mastery
@@ -67,6 +69,21 @@ class IdempotencyConflict(Exception):
     """The same key with a different body: a client bug, not a retry."""
 
 
+class ConsentRequired(Exception):
+    """One or more learners in the batch have not granted `observe` consent.
+
+    The database would refuse the insert anyway (0019's restrictive policy).
+    Raising here first means the host gets a documented 403 naming the learner
+    and the state, instead of a 500 from a row-level security violation, and it
+    means no quota is spent discovering it.
+    """
+
+    def __init__(self, learners: dict[str, str], *, scope: str = "observe") -> None:
+        super().__init__(f"consent required for {scope}")
+        self.learners = learners
+        self.scope = scope
+
+
 @dataclass(frozen=True)
 class StoredBatch:
     """Result of an ingest call, whether fresh or replayed."""
@@ -74,6 +91,46 @@ class StoredBatch:
     response: BatchResponse
     batch_id: uuid.UUID
     replayed: bool
+
+
+def missing_consent(
+    conn: Connection,
+    *,
+    tenant_id: uuid.UUID,
+    learner_ids: list[str],
+    scope: str = "observe",
+) -> dict[str, str]:
+    """Which of these learners have no live grant for `scope`, and in what state.
+
+    One query for the batch. A learner with no row is `not_offered`; a grant
+    whose `expires_at` has passed is `expired` even if no sweep has written the
+    transition row, because the policy compares against `now()`.
+    """
+    rows = conn.execute(
+        text(
+            """
+            SELECT learner_id,
+                   state,
+                   (expires_at IS NOT NULL AND expires_at <= now()) AS expired
+              FROM learner_consent_current
+             WHERE tenant_id = :tenant_id
+               AND scope = :scope
+               AND learner_id = ANY(:learners)
+            """
+        ),
+        {"tenant_id": tenant_id, "learners": learner_ids, "scope": scope},
+    ).all()
+    known = {str(row.learner_id): row for row in rows}
+    missing: dict[str, str] = {}
+    for learner_id in learner_ids:
+        row = known.get(learner_id)
+        if row is None:
+            missing[learner_id] = "not_offered"
+        elif bool(row.expired):
+            missing[learner_id] = "expired"
+        elif str(row.state) != "granted":
+            missing[learner_id] = str(row.state)
+    return missing
 
 
 def month_start(now: datetime) -> datetime:
@@ -273,6 +330,15 @@ LEARNING_EVENTS = table(
     column("response_digest", LargeBinary),
     column("response_length", Integer),
     column("validity_flags", ARRAY(String)),
+    # Layer 1 (0020).
+    column("event_type", String),
+    column("input_modality", String),
+    column("access_context", JSONB(none_as_null=True)),
+    column("outcome_kind", String),
+    column("outcome_value", Float),
+    column("descriptors", ARRAY(String)),
+    column("extraction_source", String),
+    column("adapter_id", String),
 )
 
 
@@ -312,6 +378,14 @@ def _insert_events(
             "response_digest": event.response_digest,
             "response_length": event.response_length,
             "validity_flags": list(event_flags),
+            "event_type": event.event_type,
+            "input_modality": event.input_modality,
+            "access_context": event.access_context,
+            "outcome_kind": event.outcome_kind,
+            "outcome_value": event.outcome_value,
+            "descriptors": list(event.descriptors),
+            "extraction_source": event.extraction_source,
+            "adapter_id": event.adapter_id,
         }
         for event, event_flags in zip(events, flags, strict=True)
     ]
@@ -341,6 +415,35 @@ def ingest(
     # the batch that stored it has committed, and the lock is what orders the
     # two batches.
     lock_batch_sessions(conn, connection_id=connection_id, events=events)
+
+    if events:
+        missing = missing_consent(
+            conn,
+            tenant_id=tenant_id,
+            learner_ids=sorted({event.learner_id for event in events}),
+        )
+        if missing:
+            raise ConsentRequired(missing)
+        # Text and audio converted in memory are a *separate* purpose
+        # (`semantic_extract`), because extracting meaning from free text is a
+        # different act from scoring an answer. Without that grant the adapter
+        # has nothing to do and the batch is refused, not silently downgraded.
+        semantic = sorted(
+            {
+                event.learner_id
+                for event in events
+                if event.extraction_source == "transient_semantic"
+            }
+        )
+        if semantic:
+            ungranted = missing_consent(
+                conn,
+                tenant_id=tenant_id,
+                learner_ids=semantic,
+                scope="semantic_extract",
+            )
+            if ungranted:
+                raise ConsentRequired(ungranted, scope="semantic_extract")
 
     keys = [key for key in (event.dedupe_key for event in events) if key is not None]
     already = existing_event_keys(conn, keys) if keys else set()
@@ -461,7 +564,11 @@ def ingest(
                 seq=event.seq,
                 item_id=event.item_id,
             )
+            # Only the two trial types move (n, k). A confidence report is not
+            # a trial, and counting one would let a host inflate mastery by
+            # sending reports.
             for event in fresh
+            if event.scored
         ],
         now=now,
     )

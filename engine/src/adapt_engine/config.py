@@ -75,6 +75,10 @@ class Settings(BaseModel):
     #: egress and §1 requires webhooks, so the switch is how both are true at
     #: once — deliveries are recorded either way, attempted only when enabled.
     webhook_delivery: str = Field(default="disabled", description="ADAPT_WEBHOOK_DELIVERY")
+    #: Refuse a target that resolves to a private/loopback/link-local address.
+    #: Off by default is the safe direction; the escape hatch exists for a
+    #: local receiver under test, and is never set in production.
+    webhook_allow_private: bool = Field(default=False, description="ADAPT_WEBHOOK_ALLOW_PRIVATE")
     #: METERING §6 documents 50 rps per key with a burst of 100. Configurable so
     #: a deployment can tune it without a code change, and so a test can prove
     #: the refusal without sending 101 requests.
@@ -184,6 +188,17 @@ class Settings(BaseModel):
                 "must be 'disabled' or 'enabled'",
             )
 
+        raw_private = (source.get("ADAPT_WEBHOOK_ALLOW_PRIVATE") or "").strip().lower()
+        if raw_private in ("", "0", "false", "no"):
+            webhook_allow_private = False
+        elif raw_private in ("1", "true", "yes"):
+            webhook_allow_private = True
+        else:
+            raise ConfigError(
+                "ADAPT_WEBHOOK_ALLOW_PRIVATE",
+                "must be 0 or 1 (true/false accepted)",
+            )
+
         # Build identity is required in production: a health check that cannot
         # say which build is running is not an incident tool.
         if env_value == "production":
@@ -204,6 +219,7 @@ class Settings(BaseModel):
             key_pepper=SecretStr(key_pepper),
             redis_url=redis_url,
             webhook_delivery=webhook_delivery,
+            webhook_allow_private=webhook_allow_private,
             observe_rps=observe_rps,
             observe_burst=observe_burst,
             commit=commit,

@@ -292,6 +292,20 @@ def create_learner(
                 "profile": stored_profile,
             },
         )
+        # A learner created by a fixture is a consented learner; see
+        # `grant_observe_consent` for why this is test support and not a route.
+        conn.execute(
+            text(
+                """
+                INSERT INTO learner_consents
+                    (tenant_id, learner_id, scope, state, notice_version,
+                     actor_kind, created_at)
+                VALUES (:tenant_id, :learner_id, 'observe', 'granted',
+                        'test-notice-v1', 'learner', now())
+                """
+            ),
+            {"tenant_id": tenant_id, "learner_id": learner_id},
+        )
     return learner_pk
 
 
@@ -311,6 +325,30 @@ def provision_tenant(
         engine.dispose()
 
 
+def grant_observe_consent(
+    engine: Engine, tenant_id: uuid.UUID, learner_id: str, *, scope: str = "observe"
+) -> None:
+    """Append a granted consent as the runtime role would.
+
+    Test-only convenience: production consent arrives through the route after a
+    notice was shown. This helper writes the same row without pretending a
+    notice was displayed.
+    """
+    with tenant_transaction(engine, tenant_id) as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO learner_consents
+                    (tenant_id, learner_id, scope, state, notice_version,
+                     actor_kind, created_at)
+                VALUES (:tenant_id, :learner_id, :scope, 'granted',
+                        'test-notice-v1', 'learner', now())
+                """
+            ),
+            {"tenant_id": tenant_id, "learner_id": learner_id, "scope": scope},
+        )
+
+
 def seed_two_tenants(database: Database, *, role: str = "app") -> SeededTenants:
     """Two tenants, one learner each. Synthetic identifiers only.
 
@@ -324,6 +362,10 @@ def seed_two_tenants(database: Database, *, role: str = "app") -> SeededTenants:
     try:
         a_learner = create_learner(engine, a_id, f"learner-a-{suffix}")
         b_learner = create_learner(engine, b_id, f"learner-b-{suffix}")
+        # The 0019 gate: an event needs a granted `observe` consent. Tests that
+        # are about tenancy still have to be about a consented learner.
+        grant_observe_consent(engine, a_id, f"learner-a-{suffix}")
+        grant_observe_consent(engine, b_id, f"learner-b-{suffix}")
         return SeededTenants(
             a_id=a_id,
             b_id=b_id,

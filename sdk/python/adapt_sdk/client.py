@@ -106,6 +106,18 @@ class Client:
         digest = hashlib.sha256("|".join(str(part) for part in parts).encode()).hexdigest()
         return f"adapt-{digest[:32]}"
 
+    def apply_adaptation(
+        self,
+        adaptation_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Apply"""
+        return self.request(
+            "POST",
+            f"/v1/adaptations/{adaptation_id}/apply",
+            idempotency_key=idempotency_key,
+        )
+
     def credits_balance(
         self,
     ) -> Any:
@@ -122,7 +134,7 @@ class Client:
     ) -> Any:
         """Decide
 
-        Body (INTEGRATION §6A; the OpenAPI document declares no requestBody):
+        Body (example; INTEGRATION §6A documents every field):
         {"learner_id": "learn-0001", "skill": "skill.fractions"}
         """
         return self.request(
@@ -144,6 +156,42 @@ class Client:
             idempotency_key=idempotency_key,
         )
 
+    def respond_to_decision(
+        self,
+        decision_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Respond"""
+        return self.request(
+            "POST",
+            f"/v1/decisions/{decision_id}/respond",
+            idempotency_key=idempotency_key,
+        )
+
+    def assign_experiment(
+        self,
+        experiment_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Assign"""
+        return self.request(
+            "POST",
+            f"/v1/experiments/{experiment_id}/assign",
+            idempotency_key=idempotency_key,
+        )
+
+    def record_check(
+        self,
+        experiment_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Record Check"""
+        return self.request(
+            "POST",
+            f"/v1/experiments/{experiment_id}/checks",
+            idempotency_key=idempotency_key,
+        )
+
     def learners(
         self,
     ) -> Any:
@@ -160,13 +208,25 @@ class Client:
     ) -> Any:
         """Create Learner
 
-        Body (INTEGRATION §6A; the OpenAPI document declares no requestBody):
+        Body (example; INTEGRATION §6A documents every field):
         {"learner_id": "learn-0001", "date_of_birth": "1994-03-02"}
         """
         return self.request(
             "POST",
             "/v1/learners",
             body=body,
+            idempotency_key=idempotency_key,
+        )
+
+    def erase_learner(
+        self,
+        learner_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Erase Learner"""
+        return self.request(
+            "DELETE",
+            f"/v1/learners/{learner_id}",
             idempotency_key=idempotency_key,
         )
 
@@ -178,6 +238,161 @@ class Client:
         return self.request(
             "GET",
             f"/v1/learners/{learner_id}",
+        )
+
+    def get_consent(
+        self,
+        learner_id: str,
+    ) -> Any:
+        """Read Consent"""
+        return self.request(
+            "GET",
+            f"/v1/learners/{learner_id}/consent",
+        )
+
+    def record_consent(
+        self,
+        learner_id: str,
+        body: dict[str, Any],
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Record Consent
+
+        Body (example; INTEGRATION §6A documents every field):
+        {"scope": "observe", "state": "granted", "notice_version": "notice-2026-11", "notice_text": "We record your practice answers to adapt the next question."}
+        """
+        return self.request(
+            "POST",
+            f"/v1/learners/{learner_id}/consent",
+            body=body,
+            idempotency_key=idempotency_key,
+        )
+
+    def withdraw_consent(
+        self,
+        learner_id: str,
+        body: dict[str, Any],
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Withdraw Consent
+
+        Body (example; INTEGRATION §6A documents every field):
+        {"scope": "observe"}
+        """
+        return self.request(
+            "POST",
+            f"/v1/learners/{learner_id}/consent/withdraw",
+            body=body,
+            idempotency_key=idempotency_key,
+        )
+
+    def learners_dimensions(
+        self,
+        learner_id: str,
+    ) -> Any:
+        """Read Dimensions"""
+        return self.request(
+            "GET",
+            f"/v1/learners/{learner_id}/dimensions",
+        )
+
+    def learners_factors(
+        self,
+        learner_id: str,
+    ) -> Any:
+        """Read Factors"""
+        return self.request(
+            "GET",
+            f"/v1/learners/{learner_id}/factors",
+        )
+
+    def learners_hypotheses(
+        self,
+        learner_id: str,
+    ) -> Any:
+        """Read Hypotheses"""
+        return self.request(
+            "GET",
+            f"/v1/learners/{learner_id}/hypotheses",
+        )
+
+    def list_observations(
+        self,
+        learner_id: str,
+    ) -> Any:
+        """Read Observations"""
+        return self.request(
+            "GET",
+            f"/v1/learners/{learner_id}/observations",
+        )
+
+    def record_observation(
+        self,
+        learner_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Write Observation"""
+        return self.request(
+            "POST",
+            f"/v1/learners/{learner_id}/observations",
+            idempotency_key=idempotency_key,
+        )
+
+    def annotate_observation(
+        self,
+        learner_id: str,
+        observation_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Write Annotation"""
+        return self.request(
+            "POST",
+            f"/v1/learners/{learner_id}/observations/{observation_id}/annotations",
+            idempotency_key=idempotency_key,
+        )
+
+    def get_preferences(
+        self,
+        learner_id: str,
+    ) -> Any:
+        """Read Preferences"""
+        return self.request(
+            "GET",
+            f"/v1/learners/{learner_id}/preferences",
+        )
+
+    def put_preferences(
+        self,
+        learner_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Write Preferences"""
+        return self.request(
+            "PUT",
+            f"/v1/learners/{learner_id}/preferences",
+            idempotency_key=idempotency_key,
+        )
+
+    def get_profile(
+        self,
+        learner_id: str,
+    ) -> Any:
+        """Read Profile"""
+        return self.request(
+            "GET",
+            f"/v1/learners/{learner_id}/profile",
+        )
+
+    def put_profile(
+        self,
+        learner_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Write Profile"""
+        return self.request(
+            "PUT",
+            f"/v1/learners/{learner_id}/profile",
+            idempotency_key=idempotency_key,
         )
 
     def mastery(
@@ -203,6 +418,25 @@ class Client:
             params={"learner_id": learner_id},
         )
 
+    def experiment_metrics(
+        self,
+        experiment_id: str,
+    ) -> Any:
+        """Read Experiment"""
+        return self.request(
+            "GET",
+            f"/v1/metrics/experiments/{experiment_id}",
+        )
+
+    def support_metrics(
+        self,
+    ) -> Any:
+        """Read Metrics"""
+        return self.request(
+            "GET",
+            "/v1/metrics/support",
+        )
+
     def observe(
         self,
         body: dict[str, Any],
@@ -210,13 +444,87 @@ class Client:
     ) -> Any:
         """Observe
 
-        Body (INTEGRATION §6A; the OpenAPI document declares no requestBody):
+        Body (example; INTEGRATION §6A documents every field):
         {"events": [{"learner_id": "learn-0001", "skill": "skill.fractions", "item_id": "item-014", "correct": true, "response": "option-2", "ts": "2026-11-18T12:00:00Z", "seq": 0}]}
         """
         return self.request(
             "POST",
             "/v1/observe",
             body=body,
+            idempotency_key=idempotency_key,
+        )
+
+    def observe_adapt(
+        self,
+        body: dict[str, Any],
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Observe Adapt
+
+        Body (example; INTEGRATION §6A documents every field):
+        {"adapter_id": "transient_semantic.v1", "events": [{"learner_id": "learn-0001", "skill": "skill.fractions", "item_id": "item-014", "correct": false, "ts": "2026-11-18T12:00:00Z", "event_type": "confidence_report", "response_text": "not sure, can I have a hint"}]}
+        """
+        return self.request(
+            "POST",
+            "/v1/observe/adapt",
+            body=body,
+            idempotency_key=idempotency_key,
+        )
+
+    def start_probe(
+        self,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Start Probe"""
+        return self.request(
+            "POST",
+            "/v1/probes/start",
+            idempotency_key=idempotency_key,
+        )
+
+    def probe_trial(
+        self,
+        session_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Submit Trial"""
+        return self.request(
+            "POST",
+            f"/v1/probes/{session_id}/trial",
+            idempotency_key=idempotency_key,
+        )
+
+    def put_prerequisites(
+        self,
+        skill: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Write Prerequisites"""
+        return self.request(
+            "PUT",
+            f"/v1/skills/{skill}/prerequisites",
+            idempotency_key=idempotency_key,
+        )
+
+    def get_surface(
+        self,
+        surface_id: str,
+    ) -> Any:
+        """Read Surface"""
+        return self.request(
+            "GET",
+            f"/v1/surfaces/{surface_id}",
+        )
+
+    def put_surface(
+        self,
+        surface_id: str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Write Surface"""
+        return self.request(
+            "PUT",
+            f"/v1/surfaces/{surface_id}",
             idempotency_key=idempotency_key,
         )
 

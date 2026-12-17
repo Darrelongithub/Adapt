@@ -1,0 +1,78 @@
+{
+  "name": "13_served_cognitive_support",
+  "why": "Layer 3 branch (0022): see DECISIONS \u00a729.",
+  "clock": "2026-11-18T09:00:00+00:00",
+  "decision_id": "00000000-0000-4000-8000-000000000001",
+  "input": {
+    "profile": "cognitive_support",
+    "consent_cognitive_support": "granted",
+    "trials": 20,
+    "correct": 12
+  },
+  "expected": {
+    "decision_id": "00000000-0000-4000-8000-000000000001",
+    "learner_id": "learn-decide-0001",
+    "skill": "skill.fractions",
+    "level": {
+      "requested": "L1",
+      "tier": "core",
+      "entitlement_level": "L1",
+      "capability": "L2",
+      "validated": "L1",
+      "served": "L1",
+      "limited_by": null,
+      "since": "2026-11-18",
+      "validation_ref": "gates/g1_g3@1",
+      "profile": "adult_general"
+    },
+    "issued_at": "2026-11-18T09:00:00+00:00",
+    "expires_at": "2026-11-18T09:15:00+00:00",
+    "profile": "cognitive_support",
+    "not_a_diagnosis": true,
+    "action": "next_item_difficulty",
+    "abstain": false,
+    "reason_codes": [
+      "mastery_band_mid"
+    ],
+    "claim_ids": [
+      "clm_0002",
+      "clm_0004"
+    ],
+    "recommendations": [
+      {
+        "action": "next_item_difficulty",
+        "confidence": {
+          "point": 0.5415,
+          "interval": {
+            "low": 0.3539,
+            "high": 0.7232,
+            "mass": 0.95
+          }
+        },
+        "why": "Mastery is 0.54 (95% interval 0.35-0.72), in the band where retrieval practice with desirable difficulty is the best-evidenced next step; aim for items the learner solves about 78% of the time.",
+        "cites": [
+          "clm_0002",
+          "clm_0004"
+        ],
+        "expires_at": "2026-11-18T09:15:00+00:00",
+        "target": {
+          "target_success": 0.78,
+          "current": 0.5415,
+          "direction": "easier"
+        },
+        "strategy": "least_prompts",
+        "prompt_fading": true
+      }
+    ],
+    "estimate": {
+      "value": 0.5415,
+      "interval": {
+        "low": 0.3539,
+        "high": 0.7232,
+        "mass": 0.95
+      },
+      "n": 20,
+      "estimator": "shrunk_rate"
+    }
+  }
+}

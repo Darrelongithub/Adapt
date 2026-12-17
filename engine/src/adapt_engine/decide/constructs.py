@@ -30,8 +30,9 @@ CONSTRUCTS: Final = (
     "interleaving",
 )
 
-#: `METRICS.md` §1.3, in the doc's order. Five are reachable in `decide` v1;
-#: `consent_withheld` needs a consent store, which does not exist yet.
+#: `METRICS.md` §1.3, in the doc's order. All six are reachable: the sixth
+#: (`consent_withheld`) became reachable with the consent store in 0019 and is
+#: the second ordered guard, before any evidence is weighed.
 ABSTENTION_REASONS: Final = (
     "insufficient_evidence",
     "low_confidence",
@@ -39,6 +40,12 @@ ABSTENTION_REASONS: Final = (
     "consent_withheld",
     "data_quality",
     "unsupported_request",
+    # Added with Layer 3 (0022). `missing_requirements` is an accessibility
+    # refusal: the surface told us what it can render, and it is not enough.
+    # `suggestion_cap` is the profile's daily limit, so the engine cannot become
+    # a feed; both have their own fix and neither is a model weakness.
+    "missing_requirements",
+    "suggestion_cap",
 )
 
 #: The reason codes a served decision can carry.

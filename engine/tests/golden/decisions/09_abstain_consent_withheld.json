@@ -1,0 +1,41 @@
+{
+  "name": "09_abstain_consent_withheld",
+  "why": "Claim 1 in one body: a learner who has withdrawn observe consent gets an abstention naming consent, not an estimate computed from data we should not hold. This is the second ordered guard, before the evidence floor, so the supplied trials would otherwise be enough to serve.",
+  "input": {
+    "consent": "withdrawn",
+    "trials": 20,
+    "correct": 14
+  },
+  "clock": "2026-11-18T09:00:00+00:00",
+  "decision_id": "00000000-0000-4000-8000-000000000001",
+  "expected": {
+    "decision_id": "00000000-0000-4000-8000-000000000001",
+    "learner_id": "learn-decide-0001",
+    "skill": "skill.fractions",
+    "level": {
+      "requested": "L1",
+      "tier": "core",
+      "entitlement_level": "L1",
+      "capability": "L2",
+      "validated": "L1",
+      "served": "L1",
+      "limited_by": null,
+      "since": "2026-11-18",
+      "validation_ref": "gates/g1_g3@1",
+      "profile": "adult_general"
+    },
+    "issued_at": "2026-11-18T09:00:00+00:00",
+    "expires_at": "2026-11-18T09:15:00+00:00",
+    "action": "abstain",
+    "abstain": true,
+    "reason": "consent_withheld",
+    "reason_codes": [
+      "consent_withheld"
+    ],
+    "needs": {
+      "consent": "observe"
+    },
+    "contributing": [],
+    "estimates": []
+  }
+}
